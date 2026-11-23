@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent 回了一句「已保存」，进程被杀后文件里是 0 字节：写盘的四个层，只有最后一层对读者成立</title>
+    <meta name="description" content="2026-11-23 本机实测（Windows 11 10.0.28000 + CPython 3.11.15 + NTFS/GM7000，数字全部原样输出）：open().write() 返回成功只说明数据进了用户态缓冲区，到读者打开文件那一刻中间还隔三层，而每一层失败时进程都回答「成功」。①L0 缓冲层：子进程写 3,000 B 后 os._exit（不 close 不 flush）→ 8/8 次文件 0 字节（小于 8 KiB 缓冲区，一个字节都没推给内核，「写几 KB 的配置/状态文件」是最危险的一档）；写 192,000 B 同样硬退出 → 8/8 次 186,000 B，少的那 6,000 B 正好是两块 3,000 B chunk＝落进 8 KiB 缓冲未推出的部分（丢多少是可算的，不是随机数）；加一次 flush 即 192,000 B 全额落地，但 kill 只杀进程、页缓存还活着，flush 保证的是「离开进程」不是「离开机器」。②写到一半被杀 20 轮：覆盖写 open(path,'wb') 得到 13/20 残缺（既非旧全文也非新全文）、7/20 旧内容；同目录临时文件 + fsync + os.replace 得到 0/20 残缺。但那 7 个「旧内容」不能读成安全——独立校准 spawn 到首个字节 87.1–102.8 ms（10/10 测到：101.3/96.9/90.7/96.0/92.6/102.8/97.6/92.0/87.1/97.4），kill 延迟 20–210 ms 里前 7 个（20–80 ms）还没走到打开文件，所以「被杀后文件还是旧的」里混着「还没开始写」与「已原子写完」两个世界。③并发读者：写进程每块 sleep 4 ms，读者轮询 2,900 次 → 覆盖写 1,130 次（39.0%）读到既非旧也非新，残缺尺寸 3,000–189,000 B（最短 3,000 B＝第一个 chunk 写出去而 truncate 已生效，是一份「短而合法」的残文件，被截断的 CSV/JSON 前缀照样能解析→不会报错只会算错），另有 105 次读到「已写完但马上被替换」的假完成态；原子写 0/4,000（NEW 一次未出现，因为读者 4,000 次轮询在替换生效前跑完，这一格证的是「看不到中间态」不是「一定看得到新内容」）。④Windows 特有失败两种：读者只是 open(target,'rb') 后 read(1)，os.replace 就 10/10 报 PermissionError(errno 13)（MoveFileEx 需要 FILE_SHARE_DELETE 而 CPython open 不带），句柄一关同一替换立刻成功；POSIX 配方最后那步目录 fsync —— os.open(dirname, os.O_RDONLY) 实测 PermissionError 13 且 os.O_DIRECTORY 根本不存在，照抄配方会得到一条谁也看不懂的权限错误而不是「可以不写」。⑤代价（4,096 B × 400–500 次，5 轮独立测量取 p50）：只写 167/178/204/221/234 µs；+flush 159–227 µs（0.95–0.97×，flush 不要钱，差在噪声里）；+flush+fsync 517/544/598/636/660 µs（2.21–3.80×）；原子 tmp+fsync+replace 953/1030/1041/1198/1256 µs（4.07–7.05×）——每 1,000 个状态文件多花约 0.5–1.1 秒。别用 mean 报：同一轮 p50=544 µs 而 mean=1,549 µs、p95=12,352 µs，一次扫盘就把均值拉到 2.8 倍、p95 拉到 22 倍，「平均 1.5 毫秒」是错的，「p50 0.54、5% 会到 12 毫秒」才对。⑥自检抓到自己的错：第一版 selftest 有 2 条断言 FAIL（期望 0 字节实得 3,000），因为 os._exit 写在 with open() 块外面，with 出口已 close+flush，根本没模拟出「缓冲区还活着就死」——自检的价值不是证明工具对，是证明它测的是它声称测的东西。⑦工具 tools/durable/durable_write.py：probe/bench/selftest 三子命令、纯标准库零依赖、15/15 自检、退出码 0 通过/2 观察到缺陷/3 零输入或参数非法（≠干净）/5 自检失败；含 12 项上线清单（同目录同文件系统、fsync 在 replace 之前、PermissionError 退避、残骸按龄清理、断言内容∈{旧,新} 而非文件存在或大小非 0）与 8 条边界声明（读数只属本机本次、fsync 那层没验证——本工具只能让进程死不能让机器死、kill 延迟含解释器启动成本、TORN 判定是字节全等、读者是轮询不是订阅所以 39.0% 不是概率、未测多写者并发替换、bench 只测 4 KiB、未测 SMB/NFS）。">
+    <meta name="keywords" content="原子写,atomic write,写盘语义,durable write,fsync,flush,缓冲区,BufferedWriter,os.replace,os.rename,临时文件,tmp 文件,进程被杀,数据丢失,0 字节文件,半份文件,torn read,截断文件,并发读者,读者看到中间态,crash consistency,崩溃一致性,断电,页缓存,page cache,FILE_SHARE_DELETE,PermissionError at replace,Windows 文件共享模式,目录 fsync,O_DIRECTORY,BufferIO,json 状态文件损坏,checkpoint 落地,state.json,产物完整性,内容哈希校验,Agent 工程,自动化可靠性,可观测性,写放大,fsync 成本,p50 vs mean,长尾延迟,selftest,退出码门禁,零输入不是干净输入,Windows,NTFS,Python 标准库">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-durable-write-semantics-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>Agent 回了一句「已保存」，进程被杀后文件里是 0 字节：写盘的四个层，只有最后一层对读者成立</h1>
+<p>Agent 把结果写进 <code>state.json</code>，工具返回「已保存」，日志干净，字段齐全。三分钟后进程被 OOM killer 收走，或者被 <code>taskkill</code>、被重启、被一句 <code>Ctrl-C</code> 打断。第二天再看那个文件：<strong>0 字节</strong>。</p>
+<p>这件事最容易被误诊成「磁盘坏了」或「Python 的 bug」。但它其实是一个<strong>有名字、有分层、能逐层测量</strong>的问题：<code>open(path, "w")</code> 写成功只说明数据进了<strong>用户态缓冲区</strong>，直到读者打开文件的那一刻，中间还隔着三层，每一层失败时进程给出的回答都是同一个「成功」。</p>
+<p>这篇文章把「写盘」拆成四层，并在本机（Windows 11 <code>10.0.28000</code>、CPython 3.11.15、Predator GM7000 2TB）逐层实测三个真实故障：<strong>进程被杀</strong>、<strong>并发读者</strong>、<strong>读者开着句柄时的原子替换</strong>。工具在 <a href="https://github.com/Felixwang007/awesome-content-tools/blob/main/tools/durable/durable_write.py"><code>tools/durable/durable_write.py</code></a>，纯标准库，<code>selftest</code> <strong>15/15</strong>。</p>
+<hr />
+<h2>0. 三组读数先放一起</h2>
+<table>
+<thead>
+<tr>
+<th>问的问题</th>
+<th>手段</th>
+<th>本机读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>数据写到哪一层了？</td>
+<td>硬退出（<code>os._exit</code>）后看文件</td>
+<td>3,000 B <strong>8/8 次 0 字节</strong>；192,000 B <strong>8/8 次 186,000 B</strong>；加一次 <code>flush</code> 就 192,000 B</td>
+</tr>
+<tr>
+<td>写到一半被杀，目标路径留下什么？</td>
+<td>20 轮随机深度 <code>kill</code></td>
+<td>覆盖写 <strong>13/20 残缺</strong>、7/20 旧内容；同目录临时文件 + <code>os.replace</code> <strong>0/20 残缺</strong>，但 13/20 留下残骸</td>
+</tr>
+<tr>
+<td>写的同时有人在读，能读到中间态吗？</td>
+<td>写进程 + 读者线程</td>
+<td>覆盖写 <strong>1,130/2,900（39.0%）读到既非旧也非新</strong>，最小一份 <strong>3,000 字节</strong>；原子写 <strong>0/4,000</strong></td>
+</tr>
+</tbody>
+</table>
+<p>三行的读法不一样，别合成一句话：第一行是<strong>层</strong>的问题，第二行是<strong>可见性</strong>的问题，第三行是<strong>读者</strong>的问题。下面每一节都给出这一格能说明什么、以及不能说明什么。</p>
+<hr />
+<h2>1. 「已保存」有四种含义，其中三种对读者不成立</h2>
+<pre><code class="language-python"># L0 只到这里：数据在 Python 的用户态缓冲里
+f = open(path, &quot;wb&quot;)
+f.write(data)          # ← 返回成功，但磁盘上可能一个字节都没变
+
+# L1 到这里：数据进了内核页缓存
+f.flush()
+
+# L2 到这里：数据（宣称）落盘
+os.fsync(f.fileno())
+
+# L3 到这里：读者永远只能看到「旧全文」或「新全文」
+os.replace(tmp_path, path)   # 同目录、同一文件系统内
+</code></pre>
+<p>对应的四种失败，症状完全不同：</p>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>进程被杀</th>
+<th>机器断电</th>
+<th>并发读者</th>
+<th>进程说</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L0 只 <code>write</code></td>
+<td><strong>全丢或丢尾巴</strong></td>
+<td>全丢</td>
+<td>看到空文件</td>
+<td>成功</td>
+</tr>
+<tr>
+<td>L1 <code>+flush</code></td>
+<td>保住已推给内核的部分</td>
+<td>可能丢</td>
+<td>看到半份</td>
+<td>成功</td>
+</tr>
+<tr>
+<td>L2 <code>+fsync</code></td>
+<td>保住</td>
+<td>保住</td>
+<td>看到半份</td>
+<td>成功</td>
+</tr>
+<tr>
+<td>L3 <code>+replace</code></td>
+<td>保住旧全文</td>
+<td>旧全文</td>
+<td><strong>看不到半份</strong></td>
+<td>成功</td>
+</tr>
+</tbody>
+</table>
+<p><strong>只有 L3 是「对读者」的承诺</strong>，前三层承诺的是「对写者自己」——而写者往往是那个被杀掉、被重启、或者根本就跑在另一个进程里的角色。</p>
+<hr />
+<h2>2. L0 实测：3 KB 归零，192 KB 少 6 KB，数字能对上缓冲区</h2>
+<p>子进程写完后直接 <code>os._exit(0)</code>（不 close、不 flush，模拟被 <code>TerminateProcess</code>），父进程立刻量文件长度：</p>
+<pre><code>$ python durable_write.py probe --crash-runs 8
+small_noclose      sizes=[0, 0, 0, 0, 0, 0, 0, 0]              # 写 3,000 B
+big_noclose        sizes=[186000, 186000, ...]                  # 写 192,000 B
+big_flush_noclose  sizes=[192000, 192000, ...]                  # 写 192,000 B + flush
+</code></pre>
+<p>三条读法：</p>
+<p><strong>① 小文件是被「整个吞掉」的。</strong> 3,000 B 小于 CPython 默认的 8 KiB <code>BufferedWriter</code>，所以一个字节都没推给内核。<strong>“写一个几 KB 的配置/状态文件”是这道题里最危险的一档</strong>——不是丢一部分，是丢光。</p>
+<p><strong>② 大文件丢的是一个可算出来的数。</strong> 少 6,000 B = 正好两块 <code>3,000 B</code> 的 chunk，也就是最后落进 8 KiB 缓冲区、还没来得及写出去的那部分。少多少不是随机数，它等于「<strong>未推出去的那段缓冲</strong>」。这条能对上，说明读数可信；对不上，说明你测的根本不是这一层。</p>
+<p><strong>③ <code>flush</code> 之后全额落地</strong>，但请记住 §1 的表：这里能成立是因为 <code>kill</code> 只会让<strong>进程</strong>死，页缓存还活着。<strong><code>flush</code> 保证的是「数据离开你的进程」，不是「数据离开你的机器」。</strong></p>
+<blockquote>
+<p>顺带一个自己的坑：第一版 <code>selftest</code> 有 2 条断言当场 FAIL（期望 0 字节，实得 3,000）。原因是我把 <code>os._exit(0)</code> 写在了 <code>with open(...)</code> <strong>块外面</strong>——<code>with</code> 出口已经 <code>close()</code> + <code>flush()</code> 了，我根本没模拟出「缓冲区还活着就死」。<strong>自检的价值不是证明工具对，是证明它测的是它声称测的东西。</strong></p>
+</blockquote>
+<hr />
+<h2>3. 覆盖写被杀：13/20 留下残缺，而另外 7 个「旧内容」不是安全</h2>
+<p>目标文件先写成 192,000 B 的 <code>A</code>，子进程用 <code>open(path, "wb")</code> 覆盖成 <code>B</code>（每块 flush，块间 4 ms），父进程在 20–210 ms 之间随机 <code>kill</code>：</p>
+<pre><code>$ python durable_write.py probe --runs 20
+naive   {'OLD': 7, 'TORN': 13}  leftover_runs=0
+atomic  {'OLD': 20}             leftover_runs=13
+</code></pre>
+<p><strong>覆盖写：13/20 的文件既不是旧全文也不是新全文。</strong> 这是最难查的一类产物——它有长度、有内容、能被 <code>json.load</code> 之外的一切工具打开，只有到解析那一步才炸，而那一步通常发生在几小时后的下游任务里。</p>
+<p><strong>但那个 <code>7</code> 不能读成「7 次安全」。</strong> 我用另一个读数把它拆开了：从 <code>spawn</code> 到「文件大小第一次变化」的延迟实测 <strong>87.1–102.8 ms</strong>（10/10 全部测到，逐次 <code>101.3, 96.9, 90.7, 96.0, 92.6, 102.8, 97.6, 92.0, 87.1, 97.4</code>）。20 轮里的 kill 延迟是 20/30/…/210 ms，前 7 个（20–80 ms）<strong>还没走到打开文件那一步</strong>。</p>
+<blockquote>
+<p><strong>「被 kill 后文件还是旧的」这句话里，藏着两种完全不同的世界：进程还没来得及写，或者进程已经原子地写完了。</strong> 只有校准过「启动到首个字节」的延迟，你才能把这两者分开。不校准，<code>7/20 安全</code> 这个数字是假的。</p>
+</blockquote>
+<p><strong>原子写：20/20 读到的都是旧全文。</strong> 因为目标路径从头到尾没有被打开过——写的是 <code>state.json.tmp.&lt;pid&gt;</code>，最后一步 <code>os.replace</code> 才是唯一一次接触目标。代价也清楚：<strong>13/20 留下了临时文件残骸</strong>（每份 3 KB–189 KB），因为那 13 次被杀都发生在 <code>replace</code> 之前。</p>
+<hr />
+<h2>4. 并发读者：39% 的读取落在中间态，最小一份 3,000 字节</h2>
+<p>写进程在跑，主线程用 <code>open(target,'rb').read()</code> 反复读，每读到一份就拿它跟「旧全文」「新全文」比对，两者都不是就记 TORN：</p>
+<pre><code>naive   polls=2900  seen={'OLD': 1665, 'NEW': 105, 'TORN': 1130}  errors=0
+        torn_size=3000..189000
+atomic  polls=4000  seen={'OLD': 4000, 'NEW': 0,   'TORN': 0}     errors=0
+</code></pre>
+<p><strong>39.0% 的读取落在中间态</strong>，而且形状很糟：</p>
+<p><strong>① 最短的一份是 3,000 字节</strong>——正是第一个 chunk 刚写出去、<code>truncate</code> 已经生效的那一刻。读者拿到的是一份「<strong>短而合法</strong>」的文件。真实产物里，一个被截断的 CSV 少两行照样能解析，一个被截断的 JSON 数组前缀可能刚好合法，一个被截断的图片能出半张图。<strong>这类产物不会报错，只会算错。</strong></p>
+<p><strong>② 105 次读到新全文——而那已经是「写完但还没被 replace」的状态。</strong> 换句话说，覆盖写不仅暴露中间态，还暴露<strong>「看起来完成」的中间态</strong>：读者没有任何办法从内容上区分「这份最新」和「这份马上就没了」。</p>
+<p><strong>③ 原子写这一列 0/4,000 也有边界</strong>：<code>NEW</code> 一次都没出现，是因为读者 4,000 次轮询在替换生效之前就跑完了（写进程每块 sleep 4 ms，总共约 256 ms，读者比它快）。<strong>这一格证明的是「看不到中间态」，不是「读者一定看得到新内容」</strong>——后者要跑更久，或者让读者等到 writer 退出。</p>
+<hr />
+<h2>5. Windows 上还有两种额外失败，其中一种和你的代码无关</h2>
+<h3>5.1 读者开着句柄，<code>os.replace</code> 直接失败</h3>
+<pre><code>$ python durable_write.py probe --handle-runs 10
+platform=win32 ok=0 blocked=10  ['PermissionError' × 10]
+</code></pre>
+<p>读者只是 <code>open(target,'rb')</code> 然后 <code>read(1)</code>，什么都没做，<code>os.replace(tmp, target)</code> 就 <strong>10/10 报 <code>PermissionError</code> (errno 13)</strong>。句柄一关，同一个替换立刻成功（实测：<code>holder open -&gt; replace PermissionError 13</code> / <code>holder closed -&gt; replace OK, size=4096</code>）。</p>
+<p>这是 Windows 的共享模式语义：<code>MoveFileEx</code> 替换目标需要 <code>FILE_SHARE_DELETE</code>，而 CPython 的 <code>open()</code> 不带。后果是<strong>你的原子写会在别人的读操作面前随机失败</strong>——所以在 Windows 上「原子写」不是一句 <code>os.replace</code> 就完事，得配：</p>
+<ul>
+<li>写侧对 <code>PermissionError</code> <strong>退避重试</strong>（不是当成致命错误写进日志就当崩了）；</li>
+<li>或者干脆不做替换：<strong>写新版本 + 用一份小的 manifest 指针文件指向当前版本</strong>，读者读指针再读文件（指针本身很小，冲突窗口更窄，但仍需 L3）；</li>
+<li>别用 <code>os.rename</code> 顶替 <code>os.replace</code>：目标已存在时 Windows 上它直接失败。</li>
+</ul>
+<h3>5.2 POSIX 的「durable write」配方里有一行在 Windows 上不存在</h3>
+<p>网上那份经典配方最后还有一步 <code>fsync</code> 目录项，否则<strong>重命名本身</strong>在断电后可能丢：</p>
+<pre><code class="language-python">fd = os.open(os.path.dirname(path), os.O_RDONLY)   # POSIX 写法
+os.fsync(fd)
+</code></pre>
+<p>本机实测：<code>os.open(dir, os.O_RDONLY)</code> → <strong><code>PermissionError</code> (errno 13)</strong>，而且 <code>os.O_DIRECTORY</code> 在 Windows 上<strong>根本不存在</strong>（<code>hasattr(os,'O_DIRECTORY') == False</code>）。<strong>这一行不是「可以不写」，是「写了会崩」</strong>——照抄配方的人会得到一条谁也看不懂的权限错误。</p>
+<hr />
+<h2>6. 代价：一次 <code>fsync</code> 是 2.2–3.8 倍，一次原子写是 4.1–7.1 倍</h2>
+<p>同一块盘、同一个进程，4,096 B × 400–500 次，取 p50：</p>
+<table>
+<thead>
+<tr>
+<th>变体</th>
+<th>p50 读数（5 次独立测量）</th>
+<th>相对纯写</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>只 <code>write</code>（close 在 <code>with</code> 出口）</td>
+<td>167 / 178 / 204 / 221 / 234 µs</td>
+<td>1.00×</td>
+</tr>
+<tr>
+<td><code>+flush</code></td>
+<td>159–227 µs</td>
+<td>0.95–0.97×</td>
+</tr>
+<tr>
+<td><code>+flush+fsync</code></td>
+<td><strong>517 / 544 / 598 / 636 / 660 µs</strong></td>
+<td><strong>2.21–3.80×</strong></td>
+</tr>
+<tr>
+<td>原子（tmp + fsync + <code>replace</code>）</td>
+<td><strong>953 / 1030 / 1041 / 1198 / 1256 µs</strong></td>
+<td><strong>4.07–7.05×</strong></td>
+</tr>
+</tbody>
+</table>
+<p>两条必须一起看：</p>
+<p><strong>① <code>flush</code> 不要钱。</strong> 它的 p50 甚至比纯写还低——差在噪声里。<strong>所以「加 flush」不该有心理负担，真正花钱的是 fsync 与 replace。</strong></p>
+<p><strong>② 别用 mean 报这个数。</strong> 同一轮测量里 p50 = 544 µs、mean = 1,549 µs、p95 = 12,352 µs——一次扫盘/杀软扫描就把均值拉到 p50 的 2.8 倍、p95 拉到 22 倍。<strong>「平均写一次 1.5 毫秒」这句话是错的，「p50 0.54 毫秒、有 5% 会到 12 毫秒」才是对的</strong>，而后者恰好解释了为什么你的 Agent 有些写操作会莫名其妙慢一下。</p>
+<p>按这个量级算：<strong>每 1,000 个状态文件，原子写多花约 0.5–1.1 秒</strong>。用这个数决定「哪些文件值得原子写」，比「全部改成原子写」或「全都无所谓」都靠谱。</p>
+<hr />
+<h2>7. 该给哪些文件 L3，给哪些只要 L0</h2>
+<table>
+<thead>
+<tr>
+<th>产物类型</th>
+<th>最低层</th>
+<th>理由</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>进程内临时中间结果，同进程立即消费</td>
+<td>L0</td>
+<td>进程死了本来就要重算</td>
+</tr>
+<tr>
+<td>日志、追加型流水（只追加不覆盖）</td>
+<td>L1</td>
+<td>半份追加是常态，读侧按行丢弃不完整记录</td>
+</tr>
+<tr>
+<td>跨进程传递的交接文件（队列落地、IPC 文件）</td>
+<td>L3</td>
+<td>读者可能是另一个进程，且不知道你在写</td>
+</tr>
+<tr>
+<td>状态文件（<code>state.json</code>、checkpoint、缓存索引）</td>
+<td>L3</td>
+<td>半份状态比没有状态更难恢复</td>
+</tr>
+<tr>
+<td>会被下游按「格式完整」假设解析的一切产物</td>
+<td>L3</td>
+<td>短而合法的残文件不会报错，会算错</td>
+</tr>
+<tr>
+<td>一次性产物（导出、报告、图片）</td>
+<td>L3 + 残骸清理</td>
+<td>用户会打开它，且不可能知道它是半份</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>8. 上线清单（12 条）</h2>
+<ol>
+<li>区分「<strong>写给自己的</strong>」和「<strong>写给别人的</strong>」文件；后者一律走临时文件 + <code>os.replace</code>。</li>
+<li>临时文件必须与目标<strong>同目录、同文件系统</strong>（跨盘 <code>replace</code> 会变成复制，原子性消失）。</li>
+<li>写临时文件用<strong>带进程号/唯一后缀</strong>的名字（<code>f"{path}.tmp.{os.getpid()}"</code>），否则两个 Agent 撞名互相覆盖。</li>
+<li><code>fsync</code> 在 <code>replace</code> <strong>之前</strong>：顺序反了，你能得到「名字更新了但内容是旧的」。</li>
+<li>目标路径<strong>绝不</strong>用 <code>open(path,'w')</code> 或 <code>'r+'</code> 直接改（<code>truncate</code> 一执行，空窗就开了）。</li>
+<li>Windows 上包一层 <code>PermissionError</code> 退避重试（读者持句柄会挡住 <code>replace</code>，实测 10/10）。</li>
+<li>不要照抄 POSIX 的目录 <code>fsync</code>：Windows 上 <code>os.open(dir, O_RDONLY)</code> 直接 <code>PermissionError</code>，<code>os.O_DIRECTORY</code> 不存在。</li>
+<li>残骸要有账：每次 <code>replace</code> 前记录临时文件名，启动时清理<strong>超过 N 分钟</strong>的 <code>.tmp.*</code>（被杀时它们一定留下，实测 13/20）。</li>
+<li>断言「<strong>读者看到的内容 ∈ {旧全文, 新全文}</strong>」，不要断言「文件存在」或「大小非 0」——0 字节和半份都活着。</li>
+<li>校验要用<strong>内容哈希/完整解析</strong>，不要用 <code>os.path.getsize() &gt; 0</code>：3,000 字节的残文件照样通过。</li>
+<li>对「进程被杀」这条路径要有<strong>独立校准</strong>（spawn → 首个字节的延迟，本机 87–103 ms），否则「安全」和「还没开始写」会混成一个数。</li>
+<li><code>selftest</code> 非 0，这份读数就不许拿去写结论。</li>
+</ol>
+<hr />
+<h2>9. 边界声明</h2>
+<ul>
+<li><strong>读数属本机本次。</strong> NTFS + GM7000 + Windows 11 <code>10.0.28000</code> + CPython 3.11.15。换 ext4/APFS/网络盘必须重测，尤其 §5.1 的 <code>PermissionError</code> 是 Windows 专属行为。</li>
+<li><strong><code>fsync</code> 那一层没有验证。</strong> 本工具只能让<strong>进程</strong>死（<code>TerminateProcess</code>/<code>SIGKILL</code>），无法让<strong>机器</strong>死。所以「L2 = 真落盘」这句话来自文档与常识，不是我的读数——<strong>要验证它得断电或跑在可注入故障的块设备上</strong>，本机没做。绝不把「L1 实测通过」写成「数据不会丢」。</li>
+<li><strong><code>kill</code> 延迟含进程启动成本。</strong> 87–103 ms 是「<code>spawn</code> 一个 Python 解释器 + import + 打开文件」的总和；用 <code>-S</code>、冻结成 exe、或换语言都会变，所以 §3 里 <code>7/20</code> 的解释只在这个前提下成立。</li>
+<li><strong>TORN 的判定是字节级全等。</strong> 我用 <code>A</code>/<code>B</code> 填充，能干净地区分「旧全文/新全文/其他」。真实格式（JSON/CSV/图片）里<strong>「残文件仍然可解析」的比例没测</strong>——§4 里「短而合法」是按格式推理，不是读数。</li>
+<li><strong>读者是轮询的，不是订阅的。</strong> 4,000 次轮询只覆盖写进程约 256 ms 的窗口；更长或更短的写入会给出不同的 TORN 比例。<strong>39.0% 是这一个窗口的读数，不是「39% 的概率」。</strong></li>
+<li><strong>原子写这一列没覆盖多写者。</strong> 两个进程同时 <code>replace</code> 同一个目标是「最后落地的赢」，本工具串行执行，没有测并发替换的乱序。</li>
+<li><strong><code>bench</code> 只测一种块大小。</strong> 4 KiB；大文件（10 MB+）时 fsync 的相对成本会下降，原子写的 <code>replace</code> 成本几乎不变。</li>
+<li><strong>不测网络文件系统。</strong> SMB/NFS 上的 <code>replace</code> 语义与本地不同（部分实现会退化为非原子），未覆盖。</li>
+</ul>
+<hr />
+<h2>一句话版</h2>
+<p><strong>「文件已保存」是写者的句子，不是读者的句子。</strong> 3,000 B 的写入可以在进程被杀后变成 0 字节（8/8），192,000 B 会少掉正好卡在 8 KiB 缓冲区里的那 6,000 B；覆盖写被杀 20 次有 <strong>13 次</strong>留下既非旧也非新的残文件，并发读者有 <strong>39%</strong> 的读取落在中间态、最短只有 <strong>3,000 字节</strong>——<strong>而这三件事发生时，进程每次都回答了「成功」。</strong> 临时文件 + <code>fsync</code> + <code>os.replace</code> 把「残缺」压到 <strong>0/20</strong>、把读者侧压到 <strong>0/4,000</strong>，代价是 <strong>4.1–7.1 倍</strong>的写延迟和 <strong>13/20</strong> 次被杀留下的残骸（要清）；在 Windows 上还要额外扛住「读者持句柄 → <code>replace</code> 报 <code>PermissionError</code> 10/10」和「目录 <code>fsync</code> 这一行根本不存在」。<strong>先问「这个文件是写给谁的」，再决定写几层——顺序反了，你会给日志付 fsync 的钱，却给状态文件留 L0 的命。</strong></p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>

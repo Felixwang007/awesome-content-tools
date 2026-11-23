@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>同一个脚本 20 次跑出 20 个结果，而它每次都退出码 0：可复现性要量的不是「不同」，是「哪一根轴」</title>
+    <meta name="description" content="2026-11-18 本机实测（Windows 11 10.0.28000 + CPython 3.11.15，数字全部原样输出）：同一段流水线跑 20 次出 20 个不同产物，而每次都退出码 0、字段齐全——「不一致」是一个读数，不是一个结论。①量：probe 给每次 stdout 记 sha256 数版本；有缺陷样本 20/20 不同、首个分歧在第 194 字节，修好的样本 1/20；把轮数提到 60 仍是 60/60——不同结果数上限就是轮数，20/20 是饱和读数不是「100% 不同」；单轴样本 print(hash(...)) 100 次得 100/100，而首个分歧出现在偏移 1（整数位数一变首字符就变），所以分歧偏移不携带原因。②归因：A 段累加修复（一根一根修、每步重测）到「修了四根」还是 12/12，只有五根全修才 1/12——累加只能读到「要全修」，四根互相遮盖读不出哪根算数；B 段留一法（五根里只留一根不修）4 根各自独力炸掉，唯独 DIR 单独留着是 1/12。③DIR 那一格不是「目录顺序安全」：24 个文件按固定乱序创建（首建 artifact_16.txt），换 20 个进程做 20 次 os.listdir → 1 种顺序且等于 sorted()——NTFS 用 B 树按名返回，这一根在本机天然不产生分歧（20/20 同序），换 ext4/APFS/overlayfs 未测；故归因只能在本机做、结论不能跨机器搬。④静态清单治不了产物字节：5 条规则扫 962 个真实文件，pip 398/40 条、setuptools 346/90 条、urllib3 36/1、flask 24/3、requests 18/0，HIGH 全 0；本仓库 tools/ 34 文件 2 条 HIGH 全在 samples/ 阳性样本里（阳性必中、成熟代码不乱报）。pip 那 40 条 MEDIUM 逐条看是 set() 局部累加器与库内部 listdir 返回值，无一条落进 pip 产物。⑤第一条规则自误报 23 条：RP004（hash() 进产物）首版在 pip 报 29 条 HIGH，其中 23 条是 __hash__ 里的 hash()（进程内哈希协议，永不跨进程比对）→ 改为分级+记账（__hash__ 豁免但计数 23 处／只进内存对象 MEDIUM／成为返回值或序列化参数才 HIGH），改后 29 HIGH → 0 HIGH，pip 剩 RP004 MEDIUM 7 条；「我不认识它」不该报成「你写错了」，「我不报它」也不能等于「我没看见它」。⑥门禁阈值必须能选：首版「有发现即退出 2」会让 pip(40)/setuptools(90) 永远红，等于逼人写 || true；加 --fail-on high|any|none 后成熟库全 PASS、自建阳性样本 FAIL，三档都有 selftest 断言。⑦跑不完的那次：setuptools 346 文件 12MB 首次 420 秒未完，单取 347KB 的 fastjsonschema_validations.py 一个文件也 >390 秒未完——根因是 CPython ast.get_source_segment 每次调用都 splitlines() 整个源文件，成本=节点数×文件字节；按 source 对象缓存行切片后 pip 96.4s→1.391s（约 69×，发现数 40 条逐条相同，纯性能修复判据未动）、347KB 单文件 >390s→283ms、setuptools >420s→1.376s；另加 --max-bytes 默认 1MB「跳过并记账」。⑧工具 tools/repro/repro_probe.py：probe/ablate/audit/selftest 四子命令、纯标准库零依赖、35/35 自检、退出码 0 一致或门禁通过/2 有分歧或门禁失败/3 零输入（≠干净）/4 INVALID 全轮失败（空输出的一致不是可复现）/5 自检失败；含 12 项上线检查清单与 9 条边界声明（读数只属本机本次、DIR 那一格不构成跨平台结论、probe 只看 stdout、20/20 是饱和读数不是概率、ablate 只对遵守 DET_* 约定的样本有效、audit 是语句级不跨函数、HIGH=0 不等于可复现、--max-bytes 会真跳过、selftest 不覆盖网络与文件系统行为）。">
+    <meta name="keywords" content="可复现性,reproducibility,可重现构建,reproducible builds,非确定性,nondeterminism,产物指纹,sha256,PYTHONHASHSEED,内建 hash,hash() 跨进程,__hash__ 协议,集合遍历顺序,set 顺序,os.listdir 顺序,NTFS 目录序,ext4 目录序,目录列举排序,sorted,时间戳进产物,now() 泄漏,SOURCE_DATE_EPOCH,随机数未播种,random seed,留一法,leave-one-out,ablation,归因,累加修复,对照实验,饱和读数,discrete oracle,INVALID 不是一致,空输出的一致,退出码门禁,fail-on,零输入不是干净输入,静态规则,误报率,精确率,AST 静态分析,ast.get_source_segment,splitlines 开销,超大文件跳过,max-bytes,记账豁免,AI Agent 工程,自动化可靠性,CI 门禁,Python 标准库,selftest,Windows,幂等对比,差异定位,first divergence">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-reproducibility-probe-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>同一个脚本 20 次跑出 20 个结果，而它每次都退出码 0：可复现性要量的不是「不同」，是「哪一根轴」</h1>
+<p>Agent 跑完一段流水线，日志干净、退出码 0、字段一个不缺。你把产物哈希记下来，第二天同事重跑，哈希对不上。</p>
+<p>这时候团队里通常会出现两种反应：一种说「先加个随机种子试试」，一种说「这个不影响功能」。两种都没数据，因为它们回答的是<strong>意见</strong>，而这里能问的是一个<strong>读数</strong>问题：五根常见的非确定性轴——目录列举顺序、集合遍历、<code>hash()</code>、时钟、随机数——<strong>到底是哪一根</strong>在动，以及它动多少。</p>
+<p>这篇文章把这件事拆成三个可复算的子命令：<code>probe</code>（量不同）、<code>ablate</code>（留一法归因）、<code>audit</code>（静态清单）。全部读数来自 2026-11-18 在本机（Windows 11 <code>10.0.28000</code>，CPython 3.11.15）实跑，工具在 <a href="https://github.com/Felixwang007/awesome-content-tools/blob/main/tools/repro/repro_probe.py"><code>tools/repro/repro_probe.py</code></a>，纯标准库，<code>selftest</code> <strong>35/35</strong>。</p>
+<hr />
+<h2>0. 三组读数先放一起</h2>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>问的问题</th>
+<th>子命令</th>
+<th>本机读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>探针</td>
+<td>跑 N 次，产物字节有几个版本？</td>
+<td><code>probe</code></td>
+<td>有缺陷的样本 <strong>20/20</strong> 不同、首个分歧在第 194 字节；修好的样本 <strong>1/20</strong></td>
+</tr>
+<tr>
+<td>归因</td>
+<td>五根轴里哪一根起作用？</td>
+<td><code>ablate</code></td>
+<td>留一法：<strong>4 根</strong>各自独力炸掉；<code>DIR</code> 单独留着 → <strong>1/12</strong>（假通过，见 §3）</td>
+</tr>
+<tr>
+<td>清单</td>
+<td>代码里有哪些可疑写法？</td>
+<td><code>audit</code></td>
+<td>5 个成熟库 <strong>962 个文件 0 条 HIGH</strong>；自己的阳性样本 <strong>FAIL</strong></td>
+</tr>
+</tbody>
+</table>
+<p>读这三行要注意一件事：<strong>第三行的 <code>0 条 HIGH</code> 不等于「这库可复现」，第一行的 <code>1/20</code> 也不等于「这脚本干净」</strong>。前者是静态规则的覆盖上限，后者是一个概率读数——下面每一节都会给具体的边界。</p>
+<hr />
+<h2>1. 「不一致」是一个读数，不是一个结论</h2>
+<p><code>probe</code> 只做一件事：把同一个脚本跑 N 次，每次给 stdout 记一个 sha256，然后数<strong>有几个不同的值</strong>。</p>
+<pre><code>$ python repro_probe.py probe samples/nondet_pipeline.py --runs 20
+不同结果数: 20/20      ← 20 次跑出 20 个版本
+首个分歧字节偏移: 194
+判定: NONDETERMINISTIC
+退出码: 2
+</code></pre>
+<pre><code>$ python repro_probe.py probe samples/deterministic_pipeline.py --runs 20
+不同结果数: 1/20
+判定: REPRODUCIBLE
+退出码: 0
+</code></pre>
+<p>这里有三条容易被忽略的读法：</p>
+<p><strong>① <code>20/20</code> 是饱和读数，不是「100% 不同」。</strong> 不同结果数的上限就是轮数，所以 20/20 只说明「至少有 20 个不同版本」。把轮数提到 60，同一个样本还是 <strong>60/60</strong>——把 60/60 读成「更不确定」是错的，它和 20/20 说的是同一件事，只是把分辨率提高了。</p>
+<p><strong>② 分歧字节偏移不是线索。</strong> 单轴样本只有一句 <code>print(hash('agent-tools-report'))</code>，100 次得到 <strong>100/100</strong> 不同版本，而首个分歧出现在<strong>偏移 1</strong>——因为整数位数一变，第一个字符就变了（<code>-</code> 号或首位数字）。所以「偏移 194」不告诉你原因在哪，它只告诉你「这些版本不是同一条记录里改了一个字段」。</p>
+<p><strong>③ 全跑失败必须判 INVALID，不能判「一致」。</strong> 我把一个 MSYS 风格路径交给原生 <code>python.exe</code> 时，20 轮全部 <code>FileNotFoundError</code>，stdout 全空、sha 全相同。此时如果只说「值都一样」就会得到结论「REPRODUCIBLE」——最假的那种绿灯。工具的判定表是这样写的：</p>
+<table>
+<thead>
+<tr>
+<th>条件</th>
+<th>判定</th>
+<th>退出码</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>全部轮次 rc≠0</td>
+<td><code>INVALID（没有可比的产物）</code></td>
+<td>4</td>
+</tr>
+<tr>
+<td>部分轮次 rc≠0</td>
+<td><code>PARTIAL（分歧不能全算在非确定性头上）</code></td>
+<td>2</td>
+</tr>
+<tr>
+<td>全部 rc=0 且 1 个版本</td>
+<td><code>REPRODUCIBLE</code></td>
+<td>0</td>
+</tr>
+<tr>
+<td>全部 rc=0 但多版本</td>
+<td><code>NONDETERMINISTIC</code></td>
+<td>2</td>
+</tr>
+</tbody>
+</table>
+<p><code>PARTIAL</code> 那一行是刻意加的：一半轮次崩了、一半成功，你看到的「两个不同结果」里有一个可能只是崩溃现场。</p>
+<hr />
+<h2>2. 累加修复回答「要修几处」，不回答「哪一处」</h2>
+<p>人的本能是「加个种子试试」。但种子只管五根轴里的一根。<code>ablate</code> 的 A 段做的就是这个直觉的事：一根一根地修，每修一根重测一次（12 轮）。</p>
+<table>
+<thead>
+<tr>
+<th>修掉的轴</th>
+<th>不同结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>一根不修（baseline）</td>
+<td>12/12</td>
+</tr>
+<tr>
+<td><code>+DIR</code></td>
+<td>12/12</td>
+</tr>
+<tr>
+<td><code>+DIR+SET</code></td>
+<td>12/12</td>
+</tr>
+<tr>
+<td><code>+DIR+SET+SHA</code></td>
+<td>12/12</td>
+</tr>
+<tr>
+<td><code>+DIR+SET+SHA+CLOCK</code></td>
+<td>12/12</td>
+</tr>
+<tr>
+<td>五根全修</td>
+<td><strong>1/12</strong></td>
+</tr>
+</tbody>
+</table>
+<p>这张表的信息量只有一句话：<strong>修到第四根时还是 12/12</strong>。也就是说，光靠累加修复你只能读到「至少要全修」，读不出「哪一根真的要修」——每一步都被另外四根盖住了。如果你只修了前四根就上线，你会以为「修了这么多还没好，大概是别的原因」，然后去改无关的东西。</p>
+<hr />
+<h2>3. 留一法：把一根轴单独留在外面</h2>
+<p>B 段反过来做：<strong>五根里只留一根不修，其余全修</strong>。</p>
+<table>
+<thead>
+<tr>
+<th>只留这一根不修</th>
+<th>不同结果</th>
+<th>读法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DIR</code>（<code>os.listdir</code> 不排序）</td>
+<td><strong>1/12</strong></td>
+<td>在本机「不影响」——这是环境的假象</td>
+</tr>
+<tr>
+<td><code>SET</code>（<code>set</code> 遍历直接输出）</td>
+<td>12/12</td>
+<td>独力炸掉</td>
+</tr>
+<tr>
+<td><code>SHA</code>（用 <code>hash()</code> 当指纹）</td>
+<td>12/12</td>
+<td>独力炸掉</td>
+</tr>
+<tr>
+<td><code>CLOCK</code>（<code>now()</code> 进产物）</td>
+<td>12/12</td>
+<td>独力炸掉</td>
+</tr>
+<tr>
+<td><code>RAND</code>（未播种随机数）</td>
+<td>12/12</td>
+<td>独力炸掉</td>
+</tr>
+</tbody>
+</table>
+<p><code>DIR</code> 那一行是这张表里最有价值的一格，因为它<strong>不是</strong>「目录顺序无所谓」。</p>
+<p><code>os.listdir</code> 的返回顺序由文件系统决定，而我这台机器是 NTFS。实测：在一个目录里按固定打乱顺序创建 24 个文件（第一个创建的是 <code>artifact_16.txt</code>），然后<strong>换 20 个进程</strong>做 20 次 <code>os.listdir</code>：</p>
+<pre><code>20 次跨进程 list 得到的不同顺序数: 1
+顺序是否等于 sorted(): True
+</code></pre>
+<p>NTFS 用 B 树索引目录项，所以它把名字按序返回。于是 <code>DIR</code> 这一根在<strong>这台机器上</strong>天然不产生分歧——留一法测出来的「1/12」测的是「NTFS 的行为」，不是「你的代码是安全的」。换到 ext4、overlayfs、APFS，或者一个有百万级目录项、索引被删过又重建、或者容器层叠加的目录，这一根立刻就会动。</p>
+<p>同一条推理对另外四根都成立，只是方向相反：</p>
+<ul>
+<li><code>hash()</code> 在每个进程里被 <code>PYTHONHASHSEED</code> 重新播种，所以它<strong>跨进程必然不同</strong>，本地一测一个准；</li>
+<li><code>now()</code> 只要有毫秒级分辨率就够炸，本地也一测一个准；</li>
+<li>未播种的随机数同理；</li>
+<li><strong>只有 <code>DIR</code> 是本机分辨率不够的那一根。</strong></li>
+</ul>
+<p>所以正确的用法是：<strong>归因只能在本机做，结论不能跨机器搬。</strong> 留一法告诉你「这台机器上哪一根在动」，它不告诉你「换一台机器哪一根还会动」。后者只有一个办法验证：换一台机器再跑一遍同样的 <code>ablate</code>。</p>
+<hr />
+<h2>4. 静态清单：它治不了「产物字节」，但能当提示</h2>
+<p><code>audit</code> 做的是纯静态分析：5 条规则（RP001–RP005），看代码里有没有「无序来源直接进产物」「<code>hash()</code> 进产物」「时间戳进产物」这类写法。</p>
+<p>本机实测，对着 Hermes venv 里的真实第三方库跑（<code>--fail-on high</code>）：</p>
+<table>
+<thead>
+<tr>
+<th>语料</th>
+<th>文件数</th>
+<th>发现</th>
+<th>HIGH</th>
+<th>耗时</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pip</code></td>
+<td>398</td>
+<td>40</td>
+<td><strong>0</strong></td>
+<td>1.391 s</td>
+</tr>
+<tr>
+<td><code>setuptools</code></td>
+<td>346</td>
+<td>90</td>
+<td><strong>0</strong></td>
+<td>1.376 s</td>
+</tr>
+<tr>
+<td><code>urllib3</code></td>
+<td>36</td>
+<td>1</td>
+<td><strong>0</strong></td>
+<td>243 ms</td>
+</tr>
+<tr>
+<td><code>flask</code></td>
+<td>24</td>
+<td>3</td>
+<td><strong>0</strong></td>
+<td>205 ms</td>
+</tr>
+<tr>
+<td><code>requests</code></td>
+<td>18</td>
+<td>0</td>
+<td><strong>0</strong></td>
+<td>178 ms</td>
+</tr>
+<tr>
+<td>本仓库 <code>tools/</code></td>
+<td>34</td>
+<td>14</td>
+<td><strong>2</strong></td>
+<td>474 ms</td>
+</tr>
+</tbody>
+</table>
+<p>那 2 条 HIGH 全在 <code>samples/</code> 里——就是我故意写的阳性样本（<code>nondet_pipeline.py</code> 和 <code>unguarded_pipeline.py</code>）。工具代码本体 0 条 HIGH，这正是想要的形状：<strong>阳性样本必中，成熟代码不乱报。</strong></p>
+<p><code>pip</code> 那 40 条 MEDIUM 我逐条看了：绝大多数是 <code>remaining = set(...)</code>、<code>will_skip = set()</code> 这类<strong>局部累加器</strong>（只用来做 <code>in</code> 判断），以及库内部 <code>os.listdir()</code> 的返回值。它们确实是「无序进了返回值」，但没有一条落进 <code>pip</code> 的产物（wheel、日志、锁文件）。所以这张表最诚实的读法是：</p>
+<blockquote>
+<p>静态规则能告诉你「这里有可疑写法」，不能告诉你「产物会变」。后者只能由 <code>probe</code> 给。</p>
+</blockquote>
+<h3>4.1 第一条规则自己就误报了 23 条</h3>
+<p><code>RP004</code>（<code>hash()</code> 进产物）的第一版在 <code>pip</code> 上报了 <strong>29 条 HIGH</strong>。逐条核对后，<strong>23 条</strong>是这种东西：</p>
+<pre><code class="language-python">class Requirement:
+    def __hash__(self):
+        return hash(self.name)      # ← 进程内的哈希协议，合法
+</code></pre>
+<p><code>__hash__</code> 里的 <code>hash()</code> 只需要在一个进程的一次运行里自洽，永远不会跨进程比对。也就是说，这条规则把「Python 的哈希协议实现」当成了「产物指纹」——<strong>29 条 HIGH 里 23 条属于这一类（79%），按这个口径算精确率只剩 21%</strong>。</p>
+<p>改法不是删规则，是<strong>分级 + 记账</strong>：</p>
+<ul>
+<li><code>__hash__</code> 里的 <code>hash()</code> → 不报，但<strong>计数</strong>，输出一行 <code>记账豁免：__hash__ 协议内的 hash() 24 处</code>；</li>
+<li><code>hash()</code> 只进了内存对象（没进 return、没进 <code>print</code>/<code>write</code>/<code>dumps</code>/<code>join</code>）→ <code>MEDIUM</code>；</li>
+<li><code>hash()</code> 直接成为返回值或序列化参数 → <code>HIGH</code>。</li>
+</ul>
+<p>改完在 <code>pip</code> 上：<code>29 HIGH → 0 HIGH</code>，且 23 处豁免<strong>是被数出来的</strong>，不是消失的。这条改动顺带说明一个通病：<strong>「我不认识它」不该报成「你写错了」</strong>，但「我不报它」也不能等于「我没看见它」。</p>
+<h3>4.2 门禁阈值必须能选，否则成熟库全红</h3>
+<p>第一版 <code>audit</code> 的语义是「有任何发现就退出码 2」。在上面那张表上，这意味着 <code>pip</code>（40 条）、<code>setuptools</code>（90 条）全部 FAIL——一个在有 962 个真实文件的语料上永远红的门禁，结果只有一个：被 <code>|| true</code> 掉。</p>
+<p>所以加了 <code>--fail-on</code>：</p>
+<pre><code>$ python repro_probe.py audit &lt;pip&gt;   --fail-on high   → PASS，退出码 0
+$ python repro_probe.py audit samples/unguarded_pipeline.py --fail-on high → FAIL，退出码 2
+</code></pre>
+<p><code>high</code> 用于成熟代码库（只拦「真会改产物字节」的那一档），<code>any</code> 用于自己的新代码，<code>none</code> 用于纯出报告。三档都在 <code>selftest</code> 里有断言，包括「只有 MEDIUM 时 <code>high</code> 必须放行、<code>any</code> 必须拦下」这条。</p>
+<hr />
+<h2>5. 那次跑不完的扫描：347 KB 的一个文件</h2>
+<p>第一次把 <code>setuptools</code> 整个目录喂给 <code>audit</code>，<strong>420 秒没跑完</strong>，被 shell 超时打断。文件只有 346 个、12 MB，按理不该这样。</p>
+<p>单独拿最大的那个文件（<code>config/_validate_pyproject/fastjsonschema_validations.py</code>，<strong>347 KB</strong>，一整块生成出来的巨型函数）测：一个命令里前面的 <code>find</code>/<code>du</code> 各不到 1 秒，剩下 <strong>390 多秒</strong>全耗在这一个文件上，仍然没跑完。</p>
+<p>原因是 CPython 的 <code>ast.get_source_segment()</code> 内部<strong>每次都 <code>splitlines()</code> 一整个源文件</strong>。这条规则里每个节点要取几次源码片段，于是成本是 <code>节点数 × 文件字节</code>——在「一个函数包着几千条语句」的生成式代码上，这一项能把毫秒级变成分钟级。</p>
+<p>修法很土：按 source 对象缓存一次切好的行（文件换了才重切），等价实现十几行。修完之后同一批语料重测：</p>
+<table>
+<thead>
+<tr>
+<th>测量</th>
+<th>修之前</th>
+<th>修之后</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pip</code> 全量（398 文件）</td>
+<td>96.4 s</td>
+<td><strong>1.391 s</strong>（约 69×）</td>
+</tr>
+<tr>
+<td>347 KB 单文件</td>
+<td>&gt;390 s 未完成</td>
+<td><strong>283 ms</strong></td>
+</tr>
+<tr>
+<td><code>setuptools</code> 全量（346 文件）</td>
+<td>&gt;420 s 未完成</td>
+<td><strong>1.376 s</strong></td>
+</tr>
+</tbody>
+</table>
+<p>而且 <code>pip</code> 的发现数<strong>逐条相同</strong>（40 条：RP001×8、RP002×22、RP003×2、RP004×7、RP005×1）——所以这是一次纯粹的性能修复，判据没动。</p>
+<p>顺带补了一个 <code>--max-bytes</code>（默认 1 MB）：超限的文件<strong>跳过并记账</strong>，输出里明写「超大文件未扫描 N 个」。理由和零输入一样——<strong>「没扫」不能长得像「干净」</strong>。</p>
+<hr />
+<h2>6. 可以直接搬走的六条</h2>
+<ol>
+<li><strong>产物指纹用 <code>sha256</code>，永远不用 <code>hash()</code>。</strong> 前者跨进程稳定，后者每个进程重新播种。</li>
+<li><strong>时间戳从外部注入</strong>（<code>SOURCE_DATE_EPOCH</code> 一类），不是删掉时间戳——删了你会丢掉「这份产物是什么时候生成的」这个信息，而注入让它可复现。</li>
+<li><strong>集合和目录列举进产物之前 <code>sorted()</code>。</strong> 如果它只用来做 <code>in</code> 判断，就别让它出现在输出路径上。</li>
+<li><strong>CI 里跑 <code>probe --runs 10</code>，判退出码 0/2，别只看进程有没有崩。</strong> 「跑完了」和「可复现」是两个读数。</li>
+<li><strong>归因用留一法，不要用累加修复。</strong> 一次只放回一根轴，否则四根互相遮盖，你只能读到「要全修」。</li>
+<li><strong>静态扫描当提示清单，门禁用 <code>--fail-on high</code>。</strong> 在成熟库上要求零发现，等于要求门禁失效。</li>
+</ol>
+<hr />
+<h2>7. 上线检查清单</h2>
+<ul>
+<li>[ ] 流水线的输出路径上有没有 <code>hash()</code>？（<code>grep -n 'hash('</code> 之后看是不是 <code>__hash__</code>）</li>
+<li>[ ] <code>set</code> / <code>dict</code> 遍历结果有没有直接 <code>join</code> / <code>dumps</code> / <code>print</code>？</li>
+<li>[ ] <code>os.listdir</code> / <code>glob</code> / <code>Path.iterdir</code> 进产物前有没有 <code>sorted()</code>？</li>
+<li>[ ] 时间戳是不是注入的？有没有 <code>now()</code> 直接落盘？</li>
+<li>[ ] 随机数有没有播种？播种值是不是来自外部？</li>
+<li>[ ] CI 里有没有一个 <code>probe --runs &gt;= 10</code> 的步骤，且它的退出码被检查？</li>
+<li>[ ] 归因是不是只做了一次（累加），还是做了留一法？</li>
+<li>[ ] 静态门禁的阈值是 <code>high</code> 还是 <code>any</code>？在成熟库上跑过吗？</li>
+<li>[ ] 「零输入」的退出码是不是独立的（本工具是 3）？会不会被读成「通过」？</li>
+<li>[ ] 「超大文件跳过」有没有记账？会不会被读成「无发现」？</li>
+<li>[ ] 阳性对照样本在门禁下是不是真的会 FAIL？</li>
+<li>[ ] <code>selftest</code> 是不是在发布脚本里，失败就拒绝发布？</li>
+</ul>
+<hr />
+<h2>8. 边界声明（这段比上面都重要）</h2>
+<ol>
+<li><strong>所有读数属于本机本次</strong>：Windows 11 <code>10.0.28000</code> + CPython 3.11.15 + NTFS。换平台必须重测。</li>
+<li><strong><code>DIR</code> 那一格的「1/12」不构成「目录顺序安全」</strong>：它测的是 NTFS 当前行为（20 次跨进程列举全部等于 <code>sorted()</code>），ext4 / APFS / overlayfs 未测，不能外推。</li>
+<li><strong><code>probe</code> 只对 stdout 取指纹</strong>：写文件的脚本要给 <code>--text</code> 或者自己把文件内容打到 stdout，否则「产物不同」这件事它看不见。</li>
+<li><strong><code>probe</code> 不保证探测到低概率分歧</strong>：<code>runs</code> 是分辨率上限，20/20 是饱和读数，不是概率估计。</li>
+<li><strong><code>ablate</code> 依赖样本遵守 <code>DET_*</code> 环境变量约定</strong>：它只对「按这个约定写的」样本有效，对任意脚本不能自动找轴。</li>
+<li><strong><code>audit</code> 是语句级静态分析</strong>：不跨函数追踪、不做别名分析。<code>pip</code> 上那 40 条 MEDIUM 我逐条看过，但没有逐条给出「有无影响产物」的结论——因为静态层给不出。</li>
+<li><strong><code>HIGH=0</code> 不等于可复现</strong>：962 个文件 0 条 HIGH 只说明没命中这 5 条规则。<code>deterministic_pipeline.py</code> 的 <code>1/20</code> 才是「可复现」的证据，两者不可互换。</li>
+<li><strong><code>--max-bytes</code> 默认 1 MB 会真的跳过文件</strong>：输出里会记账，但如果你不读那行，就会以为全扫过了。</li>
+<li><strong><code>selftest</code> 不覆盖网络、文件系统行为、跨平台差异</strong>：它只覆盖本工具的纯函数契约与退出码语义。</li>
+</ol>
+<hr />
+<h2>9. 一句话版</h2>
+<p>「同一段代码跑两次结果不一样」不是一个可以靠加种子解决的问题，它是一个<strong>测量</strong>问题：先数有几个版本（<code>probe</code>），再用留一法问是哪一根轴（<code>ablate</code>），最后用静态清单扫可疑写法（<code>audit</code>）。而这三步里最容易骗人的两格是——<strong>本机测不出分歧的轴（NTFS 让目录顺序看起来安全）</strong>，和<strong>没有任何发现的扫描（零输入、超大文件跳过、规则没见过）</strong>。它们长得都像「干净」。</p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
