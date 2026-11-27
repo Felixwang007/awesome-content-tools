@@ -205,6 +205,11 @@ META = {
         "description": "子进程卡住的三种真身实测：没人读 stdout 时 2MB 输出只写出 4096 字节、5KB 就阻塞；90 行日志被 kill 后剩 0 字节；5 种终止方式里 4 种留下占端口的孙进程。含判据表与修复清单。",
         "keywords": "子进程,管道背压,subprocess,communicate,超时,孤儿进程,进程树,taskkill,日志丢失,Python",
     },
+    "agent-text-encoding-corruption-guide": {
+        "title": "同一句「中文标题」，bash 发出去是 UTF-8、cmd 发出去是 GBK、PowerShell 落盘是 UTF-16",
+        "description": "2026年中文文本编码损坏实测（Windows 11 ACP=936，全部字节为本机抓到）：「中文标题」在四条 curl 路径上线上收到两种字节（MSYS2 curl 内部换成 GBK，System32 curl 保持 UTF-8 e4b8ad…e9a298）、四种写入者落盘三种字节（bash UTF-8 / cmd GBK / PowerShell 5.1 UTF-16LE+BOM）、六种读法六条原始报错（含 subprocess text=True 解码异常死在读线程→主线程只拿到 None→AttributeError、以及带 BOM 的 sh 脚本「打印错误却 exit 0」）、四种 mojibake 家族在 956 篇/41,874 行真实中文语料上的可逆性普查（UTF-8→cp1252 读者 20.4%、UTF-8→GBK 读者 15.5%、GBK→UTF-8 读者 0.0%、GBK→cp1252 读者 0.0%，因为 U+FFFD 一旦落盘不可逆）、为什么「往回解码能出中文」必然误报（正常中文往回解也是中文）以及常用字率双闸门判别（本机 1,287,794 汉字取前 800 字覆盖 91.70%）、零依赖体检工具 tools/enc/enc_doctor.py（9 条规则 ENC001-ENC009、26 项 selftest 断言、退出码 0/2/3 让「零输入」不等于「干净」）、三份真实语料校准读数（本仓库 209 文件 0 条 / 中文技能库 1200 文件 2 条 HIGH 逐字节复核为真损坏 / CPython 3.14 标准库 2368 文件 25 HIGH+16 MEDIUM 全部落在 test 目录生产代码 0 条）、六条写死的落地规则。",
+        "keywords": "文本编码,GBK,CP936,UTF-8,BOM,mojibake,乱码,U+FFFD,替换字符,encoding,ACP 936,代码页,PowerShell UTF-16,cmd echo GBK,curl 中文 JSON,parse_error.101,subprocess text=True,UnicodeDecodeError,json.load BOM,utf-8-sig,shebang BOM,常用字率,编码检测,enc_doctor,selftest,Agent工程,Windows 中文,数据损坏",
+    },
 }
 
 def main():
