@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>行数正好等于 total 的那一次，其实少了 27 条：六种分页写法，六种静默丢数据</title>
+    <meta name="description" content="2026年11月分页完整性实测（Windows 11 / Python 3.11.15，底表 1000 条 / 每页 100 条，工具与轨迹全部可复算）：六种最常见翻页写法，六种丢数据方式，没一种报错——①offset 分页 + 头部插入 3 条，10 页取回 1000 行（正好等于 total）但唯一只有 973，重复 27 = 丢失 27，「拿够 total 就收工」把缺 2.7% 变成完全静默；②游标建在 created_at 这类不唯一字段上（条件 ts > last），丢失率完全取决于并列密度与页大小能否整除：每桶 1 条 0%、2 条 0.1%、3 条 1.7%、5 条 0.4%、7 条 4.4%、10 条 0.9%、20 条 1.9%、50 条 4.9%、100 条 9.9%（我第一版夹具用 10 条一桶跑出 99.1% 差点判「没问题」）；③服务端硬顶 500 条时 has_more=false，读者以为结束，实得 50%，真实样本 GitHub 搜索 API total_count=1,447,695 / Link 无 next / 实得 1000 条 = 0.069%（且 total_count 在 10 次请求里出现 1,447,694 与 1,447,695 两个值，分母自己是活的）；④中途一页返回 200+空数组+has_more=true，按空页终止的循环只剩 300/1000=30%（最惨、最易发生、报错率 0）；⑤total 是查询快照，翻页期间删 54 条 → 946/1000，而缺失到底是「被删」还是「被跳过」，只看轨迹无法区分（归因必须靠第二个独立计数）；⑥游标没推进，同一页发 6 次 = 600 行 / 唯一 100 / 重复 500，while has_more 写法直接变死循环。含证据分级实测（抽掉全集真值后，「丢 44 条」只剩两条 MEDIUM、0 条 HIGH——只有「出现重复」和「行数凑够 total 而唯一不足」两类升得到 HIGH），以及零依赖审计工具 tools/paging/page_audit.py（12 条规则 PAG001-PAG012、31 项 selftest 全通过、退出码 0 无发现 / 2 有发现 / 3 无法审计——「没输入」不等于「干净」）、六个失败场景生成器 tools/paging/lab.py（含 S0 干净对照）、真实 API 轨迹抓取器、7 份可审计轨迹样本，和七条写死的落地规矩。">
+    <meta name="keywords" content="分页,pagination,offset 分页,游标分页,cursor,has_more,next_cursor,total_count,数据丢失,静默失败,重复记录,唯一性,翻页一致性,时间戳并列,快照漂移,GitHub 搜索上限,1000 条上限,证据分级,page_audit,selftest,Agent 抓取,数据完整性,枚举全集,退出码 3,零输入">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-pagination-completeness-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>行数正好等于 total 的那一次，其实少了 27 条：六种分页写法，六种静默丢数据（10% – 97.3%）</h1>
+<p>一个 Agent 去枚举数据，翻完最后一页，<code>has_more</code> 是 <code>false</code>，日志写着「抓到 1000 条，total 也是 1000」。</p>
+<p>真实情况是 973 条。</p>
+<p>差的 27 条没有报错、没有重试、没有一行日志。它们从来没出现在任何一个响应里，而你的循环条件、条数对账、退出码，全部通过。</p>
+<p>下面六个场景都是 2026-11-30 在本机（Windows 11 / Python 3.11.15）跑出来的，底表固定 1000 条、每页 100 条，脚本 <code>tools/paging/lab.py</code> 可重跑复算，轨迹落在 <code>tools/paging/samples/*.jsonl</code>。</p>
+<h2>一、六种写法，六个读数</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>翻页方式</th>
+<th>请求数</th>
+<th>取回行数</th>
+<th>唯一记录</th>
+<th>重复</th>
+<th>丢失</th>
+<th>完成率</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>S0 对照</td>
+<td>游标建在唯一 id 上</td>
+<td>11</td>
+<td>1000</td>
+<td>1000</td>
+<td>0</td>
+<td>0</td>
+<td>100%</td>
+</tr>
+<tr>
+<td>S1 头部插入</td>
+<td>offset，每页之间新增 3 条</td>
+<td>10</td>
+<td><strong>1000</strong></td>
+<td>973</td>
+<td>27</td>
+<td><strong>27</strong></td>
+<td>97.3%</td>
+</tr>
+<tr>
+<td>S2 游标不唯一</td>
+<td>游标 = <code>created_at</code>，条件 <code>ts &gt; last</code></td>
+<td>11</td>
+<td>956</td>
+<td>956</td>
+<td>0</td>
+<td><strong>44</strong></td>
+<td>95.6%</td>
+</tr>
+<tr>
+<td>S3 服务端上限</td>
+<td>offset，服务端硬顶 500 条</td>
+<td>5</td>
+<td>500</td>
+<td>500</td>
+<td>0</td>
+<td><strong>500</strong></td>
+<td>50.0%</td>
+</tr>
+<tr>
+<td>S4 中途空页</td>
+<td>offset，第 4 页返回 0 条</td>
+<td>4</td>
+<td>300</td>
+<td>300</td>
+<td>0</td>
+<td><strong>700</strong></td>
+<td>30.0%</td>
+</tr>
+<tr>
+<td>S5 total 是快照</td>
+<td>offset，翻页期间删掉 54 条</td>
+<td>10</td>
+<td>946</td>
+<td>946</td>
+<td>0</td>
+<td>54</td>
+<td>94.6%</td>
+</tr>
+<tr>
+<td>S6 游标没推进</td>
+<td>每页都漏传 cursor</td>
+<td>6</td>
+<td>600</td>
+<td><strong>100</strong></td>
+<td>500</td>
+<td><strong>900</strong></td>
+<td>10.0%</td>
+</tr>
+</tbody>
+</table>
+<p>六种里有五种是<strong>接口回 200、循环正常退出</strong>。唯一的「异常」是 S4 的空页——而空页恰恰是这些循环约定的终止条件。</p>
+<h2>二、S1：最要命的一种，行数正好等于 total</h2>
+<pre><code>请求 10 次 | 取回 1000 行 | 唯一 973 | 重复 27 | total 声明 1000
+[PAG001][HIGH] 重复记录 27 条（唯一 973 / 共取 1000 行），例：[903, 902, 901, 806, 805]
+[PAG011][HIGH] 取回行数 1000 正好等于 total，但唯一记录只有 973（少 27 条）——「翻完了」是假象
+</code></pre>
+<p>机制是纯算术：offset 分页假设<strong>翻页期间底表不动</strong>。每翻一页插入 3 条到头部，后面所有记录整体后移 3 位，于是第 N 页看到的是上一页的第 97–100 条——重复 3 条，同时<strong>有 3 条永远落在窗口缝隙里</strong>。10 页 = 27 条重复 = 27 条被挤出去。</p>
+<p>而「拿够 total 就收工」这个优化，把它变成完全静默：<code>seen</code> 攒到 1000，正好等于 <code>total</code>，跳出循环，一切自洽。<strong>条数对账在这一层是失效的，因为重复的行数替你凑够了那个数字。</strong></p>
+<p>这不是理论情形。任何「按创建时间倒序 + 边翻页边有新数据」的接口都长这样：信息流、订单、消息、日志、审计事件。</p>
+<h2>三、S2：游标建在不唯一字段上，丢多少取决于页大小和并列组怎么对</h2>
+<p>游标翻页被当成 offset 的「正确替代」，前提是<strong>游标值唯一</strong>。建在 <code>created_at</code> 上就不唯一了：一秒钟里 7 条记录共享一个时间戳，条件是 <code>ts &gt; last_ts</code>，同一时间戳里剩下的 6 条被整体跳过。</p>
+<p>同一个 bug，换个并列密度，读数完全不同（本机 1000 条、每页 100、<code>lab</code> 同构脚本）：</p>
+<table>
+<thead>
+<tr>
+<th>每条共享一个时间戳的记录数</th>
+<th>唯一记录</th>
+<th>丢失</th>
+<th>丢失率</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1（唯一）</td>
+<td>1000</td>
+<td>0</td>
+<td>0.0%</td>
+</tr>
+<tr>
+<td>2</td>
+<td>999</td>
+<td>1</td>
+<td>0.1%</td>
+</tr>
+<tr>
+<td>3</td>
+<td>983</td>
+<td>17</td>
+<td>1.7%</td>
+</tr>
+<tr>
+<td>5</td>
+<td>996</td>
+<td>4</td>
+<td>0.4%</td>
+</tr>
+<tr>
+<td><strong>7</strong></td>
+<td><strong>956</strong></td>
+<td><strong>44</strong></td>
+<td><strong>4.4%</strong></td>
+</tr>
+<tr>
+<td>10</td>
+<td>991</td>
+<td>9</td>
+<td>0.9%</td>
+</tr>
+<tr>
+<td>20</td>
+<td>981</td>
+<td>19</td>
+<td>1.9%</td>
+</tr>
+<tr>
+<td>50</td>
+<td>951</td>
+<td>49</td>
+<td>4.9%</td>
+</tr>
+<tr>
+<td>100</td>
+<td>901</td>
+<td>99</td>
+<td>9.9%</td>
+</tr>
+</tbody>
+</table>
+<p><strong>这就是我第一版测试用例自欺的全过程</strong>：我先用「每 10 条同一个时间戳」写用例，跑出 99.1%——损失 9 条，看起来像噪声，差点被我判成「游标方案没问题」。改成 7 条一组，同样 1000 条数据丢 44 条。差值不是代码变了，是<strong>并列组和页大小恰好能不能整除</strong>变了。</p>
+<p>凡是拿测试夹具证明「分页没问题」的，都得先回答一句：你的夹具里，游标字段的并列密度是多少，页大小是多少，两者比值是多少？</p>
+<h2>四、S3：<code>has_more=false</code> 有三种来源，你只认得一种</h2>
+<blockquote>
+<p>边界先说清：本站另一篇<a href="agent-output-truncation-detection-guide.html">《翻到空页不等于读完了》</a>讲的是<strong>一次请求能拿到多少</strong>（截断、分块、上限）。这一篇讲的是<strong>多次请求之间怎么衔接</strong>（偏移、游标、重复、证据）。两者会互相喂证据，但不是同一个失效点。</p>
+</blockquote>
+<p><code>has_more=false</code> 可以是「真的没有了」，可以是「你撞到了服务端上限」，还可以是「你不是会员」。三者在响应里长得一样。</p>
+<p>真实样本，本机此刻打的 GitHub 搜索 API（<code>/search/repositories?q=agent in:name&amp;per_page=100</code>）：</p>
+<pre><code>page 1: 100 条, total_count=1447694, Link 有 next=True, 累计唯一=100
+...
+page 9: 100 条, total_count=1447695, Link 有 next=True, 累计唯一=900
+page 10: 100 条, total_count=1447695, Link 有 next=False, 累计唯一=1000
+</code></pre>
+<p>审计输出：</p>
+<pre><code>请求 10 次 | 取回 1000 行 | 唯一 1000 | 重复 0 | total 声明 1447695 | 末页 has_more=False
+[PAG004][MEDIUM] 唯一记录 1000 &lt; 声明总数 1447695（差 1446695，99.9%）
+[PAG005][MEDIUM] 唯一数 1000 正好是页大小 100 的整数倍且 has_more=false，但 total 报 1447695 —— 服务端上限/静默截断特征
+[PAG010][MEDIUM] total 出现 2 个不同取值：[1447694, 1447695]
+</code></pre>
+<p>1000 条 / 1,447,695 条 = <strong>0.069%</strong>。而 Link 头里没有 <code>next</code>，客户端按 RFC 8288 的标准做法就该停手——它没有做错任何事，它只是在一个「前 1000 条」的硬墙前面，被完整地告知「结束了」。</p>
+<p>顺便：<code>total_count</code> 在 10 次请求里出现两个取值（1,447,694 和 1,447,695），这是搜索索引在动。<strong>你连"分母"都是活的</strong>，所以「拿到了 99.9%」这种话在这个接口上本身就是没定义的。</p>
+<h2>五、S4：空页不是终点，但在所有循环里都是</h2>
+<p>第 4 次请求，服务端打嗝——网关超时后重投、后端分片掉了一个、某条过滤把整页吃光——返回 <code>200</code> + <code>{"items": []}</code> + <code>has_more: true</code>。</p>
+<p>读作「没有更多了」的循环在这里结束，1000 条里拿到 300 条，30%。这是六种里最惨的一种，也是最容易发生的一种，而且它的报错率是 <strong>0</strong>：<code>200</code> 是成功状态码，「空列表」是合法响应。</p>
+<p>判据很简单：<strong>空页 + <code>has_more: true</code> 必须当成失败重试，不能当成结束</strong>。反过来，<code>has_more: true</code> 也必须在最后一页被显式收下——轨迹以 <code>has_more: true</code> 收尾，说明是客户端自己走的，不是服务端说的（PAG007）。</p>
+<h2>六、S5：<code>total</code> 是快照，缺口不一定是 bug</h2>
+<p>翻页期间后台删了 54 条，最终 946 条，而 <code>total</code> 仍然是 1000。</p>
+<p>这个缺口是<strong>真的缺口，但不是你的 bug</strong>。麻烦在于：只看轨迹，你分不清这 54 条是「被删了」还是「被跳过了」。两者产生的证据完全同形。</p>
+<p>所以审计工具在只有轨迹的时候，只能报「唯一数 &lt; 声明总数」这个事实（PAG004），不能替你定性。定性需要第二个独立计数：抓取前后的服务端计数、或一条不受分页影响的总数查询（<code>SELECT COUNT(*)</code>、<code>total_count</code> 之外的独立端点）。<strong>没有第二个计数，就没有归因权。</strong></p>
+<h2>七、S6：一块最容易写出来的死循环</h2>
+<pre><code class="language-python">for i in range(pages):
+    r = get(cursor=cursor)     # cursor 忘了更新
+    rows += r[&quot;items&quot;]
+</code></pre>
+<p>同一页发了 6 次，600 行，唯一 100 条，重复 500 条。如果循环条件是 <code>while has_more</code> 而不是 <code>for range</code>，这就是一个打不完的循环——很多 API 的限流惩罚会替你把事故升级成 429。</p>
+<p>三个独立信号能抓它：跨页重复 id（PAG001）、整页 id 序列逐位相同（PAG002）、连续两次请求参数完全一致（PAG003）。第三个最便宜，也最容易被忽略，因为它不需要看返回体。</p>
+<h2>八、证据分级：只用轨迹，你能证明什么</h2>
+<p>把六个场景的「全集清单」抽掉（真实世界你没这个东西），重跑一遍审计：</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>有全集清单</th>
+<th>只有轨迹</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>S1 丢 27 条（2.7%）</td>
+<td>PAG001+011+012 三条 HIGH</td>
+<td>PAG001 + PAG011 两条 HIGH + 两条 MEDIUM</td>
+</tr>
+<tr>
+<td>S2 丢 44 条（4.4%）</td>
+<td>一条 HIGH（PAG012）</td>
+<td><strong>只有两条 MEDIUM，0 条 HIGH</strong></td>
+</tr>
+<tr>
+<td>S3 丢 500 条（50%）</td>
+<td>一条 HIGH</td>
+<td>两条 MEDIUM（PAG004/005）</td>
+</tr>
+<tr>
+<td>S5 丢 54 条（5.4%）</td>
+<td>一条 HIGH</td>
+<td><strong>只有一条 MEDIUM</strong></td>
+</tr>
+</tbody>
+</table>
+<p>结论要说得直白：<strong>只有轨迹、没有真值时，「丢了 44 条」这件事的强度只到 MEDIUM。</strong> 能升到 HIGH 的只有两类——出现重复（说明翻页在重叠或原地打转），或者行数凑够 total 而唯一数不够（说明对账被重复项骗了）。其余的靠 <code>唯一数 vs total</code> 这种间接读数，能报警，不能定罪。</p>
+<p>这也是为什么这类事故能活很久：它落在「可观测但不确证」的区间里，而人的默认动作是忽略 MEDIUM。</p>
+<h2>九、工具：<code>tools/paging/page_audit.py</code></h2>
+<p>零依赖、只看轨迹、不重放请求。</p>
+<pre><code>python page_audit.py trace.jsonl              # 人读
+python page_audit.py --dir tools/paging/samples   # 整目录（本机实测 7 个轨迹 57 页 6 个带缺陷）
+python page_audit.py --json trace.jsonl       # 机器读
+python page_audit.py selftest                 # 31 项断言，31/31 通过
+</code></pre>
+<p>轨迹就是每页一行 JSON：</p>
+<pre><code class="language-json">{&quot;page&quot;: 1, &quot;request&quot;: {&quot;mode&quot;: &quot;cursor&quot;, &quot;cursor&quot;: null, &quot;limit&quot;: 100},
+ &quot;ids&quot;: [903, 902, 901], &quot;has_more&quot;: true, &quot;total&quot;: 1000, &quot;next_cursor&quot;: 903}
+</code></pre>
+<p>第一行可选 <code>{"_meta": true, "expected_ids": [...]}</code>——有全集清单才做真值比对（PAG012），没有就不硬猜。</p>
+<p>12 条规则：</p>
+<table>
+<thead>
+<tr>
+<th>规则</th>
+<th>等级</th>
+<th>抓什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PAG001</td>
+<td>HIGH</td>
+<td>同一 id 跨页重复出现</td>
+</tr>
+<tr>
+<td>PAG002</td>
+<td>HIGH</td>
+<td>整页 id 序列与前面某页逐位相同</td>
+</tr>
+<tr>
+<td>PAG003</td>
+<td>HIGH</td>
+<td>连续两次请求参数完全相同（游标没推进）</td>
+</tr>
+<tr>
+<td>PAG004</td>
+<td>MEDIUM</td>
+<td>唯一记录 &lt; 声明总数</td>
+</tr>
+<tr>
+<td>PAG005</td>
+<td>MEDIUM</td>
+<td>唯一数正好是页大小整数倍且 has_more=false，但 total 更大（上限特征）</td>
+</tr>
+<tr>
+<td>PAG006</td>
+<td>HIGH</td>
+<td>空页却 <code>has_more=true</code></td>
+</tr>
+<tr>
+<td>PAG007</td>
+<td>MEDIUM</td>
+<td>轨迹以 <code>has_more=true</code> 收尾（客户端自己终止的）</td>
+</tr>
+<tr>
+<td>PAG008</td>
+<td>HIGH</td>
+<td><code>offset</code> 与上一页实际长度不衔接（跳读）</td>
+</tr>
+<tr>
+<td>PAG009</td>
+<td>MEDIUM</td>
+<td>非末页出现短页</td>
+</tr>
+<tr>
+<td>PAG010</td>
+<td>MEDIUM</td>
+<td><code>total</code> 在翻页过程中变化</td>
+</tr>
+<tr>
+<td>PAG011</td>
+<td>HIGH</td>
+<td>行数正好等于 total 但唯一数不足（伪装完成）</td>
+</tr>
+<tr>
+<td>PAG012</td>
+<td>HIGH</td>
+<td>有全集清单时比对出缺失</td>
+</tr>
+</tbody>
+</table>
+<p>退出码：<code>0</code> 无发现、<code>2</code> 有发现、<code>3</code> 无法审计（没输入/目录不存在/轨迹为空）。</p>
+<p><code>3</code> 是刻意留的：<strong>「没输入」不等于「干净」</strong>。一个只会返回 0 和 2 的工具，在调用方把路径写错、或者抓取器一条没抓着的那天，会安静地给你的发布流水线盖一个绿章。本机实测：<code>page_audit.py --dir Z:/definitely/not/here</code> 返回 3，<code>page_audit.py</code>（无参数）返回 3。</p>
+<h2>十、七条写死的规矩</h2>
+<ol>
+<li><strong>游标必须建在唯一且有序的字段上</strong>。建在 <code>created_at</code> 上，就把 <code>(created_at, id)</code> 复合游标和 <code>WHERE (ts, id) &gt; (last_ts, last_id)</code> 一起写，别只写一半。</li>
+<li><strong>不要用「拿够 total 就收工」终止循环</strong>。用 <code>has_more</code>，并且到 <code>has_more=false</code> 才停；<code>total</code> 只当参考值，不当条件。</li>
+<li><strong>空页 + <code>has_more=true</code> 重试</strong>，不结束。至少重试 2 次并写日志，第三次仍空才允许退出并标记 <code>incomplete=true</code>。</li>
+<li><strong>每次都记轨迹</strong>（每页 url/参数、返回条数、has_more、total）。日志记「第几页 200 条」没有用，记「每页的 id 列表」才能事后复算。</li>
+<li><strong>收尾必须对账三元组</strong>：行数、唯一数、声明总数。三者不等时不许说「抓完了」，只能说「抓到 N 条，声明 M 条，差 M−N」。</li>
+<li><strong>上限当异常处理</strong>：唯一数正好落在页大小的整数倍、而 total 更大，就当作被截断，去查文档有没有 cap，别把 <code>has_more=false</code> 当授权书。</li>
+<li><strong>把审计工具接进流水线并用退出码判成败</strong>，不要靠人看日志。<code>2</code> 就停下来，<code>3</code> 就修路径或修抓取器——两者都不是「通过」。</li>
+</ol>
+<h2>附：本仓库里的文件</h2>
+<pre><code>tools/paging/page_audit.py          审计工具（12 规则 / 31 项 selftest / 退出码 0·2·3）
+tools/paging/lab.py                 六个失败场景的生成器（含 S0 对照组）
+tools/paging/fetch_github_search.py 用真实 API 造轨迹（GitHub 搜索 1000 条硬顶）
+tools/paging/samples/*.jsonl        7 份轨迹：6 个缺陷样本 + 1 个干净对照
+</code></pre>
+<p>复算：</p>
+<pre><code>python tools/paging/lab.py                      # 六个场景的读数表
+python tools/paging/page_audit.py --dir tools/paging/samples
+python tools/paging/page_audit.py selftest
+</code></pre>
+<p>一句话：<strong>分页的完成是一个需要被证明的状态，不是一个被循环条件默认出来的状态。</strong> 而证明它需要的东西，是每页的 id 列表，不是每页的行数。</p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
