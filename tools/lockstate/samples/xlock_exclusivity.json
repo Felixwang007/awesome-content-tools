@@ -1,0 +1,9 @@
+{
+  "workers": {
+    "A": "68|{'FileExistsError': 332}",
+    "B": "200|{'FileExistsError': 200}"
+  },
+  "enter_events": 268,
+  "cross_worker_overlaps": 0,
+  "examples": []
+}

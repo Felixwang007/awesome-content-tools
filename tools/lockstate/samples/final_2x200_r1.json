@@ -1,0 +1,235 @@
+[
+  {
+    "mode": "naive",
+    "procs": 2,
+    "n": 200,
+    "sleep_ms": 2.0,
+    "retry": 0,
+    "strict_xlock": false,
+    "expected": 400,
+    "seconds": 0.814,
+    "error_kinds": {
+      "JSONDecodeError": 13
+    },
+    "workers": [
+      {
+        "done": 192,
+        "errors": 8,
+        "error_kinds": {
+          "JSONDecodeError": 8
+        },
+        "trace_sample": [
+          "    raise JSONDecodeError(\"Expecting value\", s, err.value) from None",
+          "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)"
+        ],
+        "seconds": 0.7055383999831975
+      },
+      {
+        "done": 195,
+        "errors": 5,
+        "error_kinds": {
+          "JSONDecodeError": 5
+        },
+        "trace_sample": [
+          "    raise JSONDecodeError(\"Expecting value\", s, err.value) from None",
+          "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)"
+        ],
+        "seconds": 0.7049843999848235
+      }
+    ],
+    "final": 199,
+    "lost": 201,
+    "errors": 13
+  },
+  {
+    "mode": "replace",
+    "procs": 2,
+    "n": 200,
+    "sleep_ms": 2.0,
+    "retry": 0,
+    "strict_xlock": false,
+    "expected": 400,
+    "seconds": 1.468,
+    "error_kinds": {
+      "PermissionError winerror=32 errno=13": 198,
+      "PermissionError winerror=5 errno=13": 3
+    },
+    "workers": [
+      {
+        "done": 51,
+        "errors": 149,
+        "error_kinds": {
+          "PermissionError winerror=32 errno=13": 147,
+          "PermissionError winerror=5 errno=13": 2
+        },
+        "trace_sample": [
+          "    os.replace(tmp, path)",
+          "PermissionError: [WinError 32] 另一个程序正在使用此文件，进程无法访问。: 'C:\\\\Users\\\\ADMINI~1\\\\AppData\\\\Local\\\\Temp\\\\lockstate_mee9pmui\\\\counter.json.tmp' -> 'C:\\\\Users\\\\ADMINI~1\\\\AppData\\\\Local\\\\Temp\\\\lockstate_mee9pmui\\\\counter.json'"
+        ],
+        "seconds": 1.3485809999983758
+      },
+      {
+        "done": 148,
+        "errors": 52,
+        "error_kinds": {
+          "PermissionError winerror=32 errno=13": 51,
+          "PermissionError winerror=5 errno=13": 1
+        },
+        "trace_sample": [
+          "    os.replace(tmp, path)",
+          "PermissionError: [WinError 32] 另一个程序正在使用此文件，进程无法访问。: 'C:\\\\Users\\\\ADMINI~1\\\\AppData\\\\Local\\\\Temp\\\\lockstate_mee9pmui\\\\counter.json.tmp' -> 'C:\\\\Users\\\\ADMINI~1\\\\AppData\\\\Local\\\\Temp\\\\lockstate_mee9pmui\\\\counter.json'"
+        ],
+        "seconds": 1.3552987000148278
+      }
+    ],
+    "final": 195,
+    "lost": 205,
+    "errors": 201
+  },
+  {
+    "mode": "flock",
+    "procs": 2,
+    "n": 200,
+    "sleep_ms": 2.0,
+    "retry": 0,
+    "strict_xlock": false,
+    "expected": 400,
+    "seconds": 1.875,
+    "error_kinds": {},
+    "workers": [
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "trace_sample": [],
+        "seconds": 0.6952702999988105
+      },
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "trace_sample": [],
+        "seconds": 1.770604400022421
+      }
+    ],
+    "final": 400,
+    "lost": 0,
+    "errors": 0
+  },
+  {
+    "mode": "xlock",
+    "procs": 2,
+    "n": 200,
+    "sleep_ms": 2.0,
+    "retry": 0,
+    "strict_xlock": false,
+    "expected": 400,
+    "seconds": 1.677,
+    "error_kinds": {},
+    "workers": [
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "trace_sample": [],
+        "seconds": 1.559204499993939
+      },
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "trace_sample": [],
+        "seconds": 1.563507800019579
+      }
+    ],
+    "final": 400,
+    "lost": 0,
+    "errors": 0
+  },
+  {
+    "mode": "sqlite",
+    "procs": 2,
+    "n": 200,
+    "sleep_ms": 2.0,
+    "retry": 0,
+    "strict_xlock": false,
+    "expected": 400,
+    "seconds": 3.052,
+    "error_kinds": {},
+    "workers": [
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "seconds": 1.4348650999891106
+      },
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "seconds": 2.9496986999874935
+      }
+    ],
+    "final": 400,
+    "lost": 0,
+    "errors": 0
+  },
+  {
+    "mode": "append",
+    "procs": 2,
+    "n": 200,
+    "sleep_ms": 2.0,
+    "retry": 0,
+    "strict_xlock": false,
+    "expected": 400,
+    "seconds": 0.139,
+    "error_kinds": {},
+    "workers": [
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "seconds": 0.03670949998195283
+      },
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "seconds": 0.034957800002302974
+      }
+    ],
+    "lines": 373,
+    "torn_or_bad_lines": 0,
+    "duplicate_lines": 0,
+    "unique_lines": 373
+  },
+  {
+    "mode": "append_raw",
+    "procs": 2,
+    "n": 200,
+    "sleep_ms": 2.0,
+    "retry": 0,
+    "strict_xlock": false,
+    "expected": 400,
+    "seconds": 0.135,
+    "error_kinds": {},
+    "workers": [
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "seconds": 0.03291730000637472
+      },
+      {
+        "done": 200,
+        "errors": 0,
+        "error_kinds": {},
+        "seconds": 0.031669999996665865
+      }
+    ],
+    "lines": 372,
+    "torn_or_bad_lines": 0,
+    "duplicate_lines": 0,
+    "unique_lines": 372
+  }
+]

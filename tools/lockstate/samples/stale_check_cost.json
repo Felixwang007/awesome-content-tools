@@ -1,0 +1,26 @@
+{
+  "dead_pid": 28908,
+  "openprocess_handle_held": {
+    "alive": true,
+    "winerror": 0
+  },
+  "openprocess_after_close": {
+    "alive": false,
+    "winerror": 87,
+    "ms": 0.003
+  },
+  "openprocess_self": {
+    "alive": true,
+    "winerror": 0,
+    "ms": 0.007
+  },
+  "tasklist_ms": [
+    57.9,
+    51.2,
+    50.6,
+    50.4,
+    61.5
+  ],
+  "tasklist_rc": 0,
+  "tasklist_stdout": "信息: 没有运行的任务匹配指定标准。"
+}

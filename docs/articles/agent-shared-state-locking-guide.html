@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>两个进程各加 200 次，落盘只剩 196：原子写保证的是「不残缺」，共享状态要的是「不丢更新」</title>
+    <meta name="description" content="2026-12-04 本机实测（Windows 11 10.0.28000 / NTFS / CPython 3.11.15，RTX 无关，工具 tools/lockstate/shared_state_probe.py 可复算、selftest 14/14）：一个 counter.json，两个进程各读-改-写 200 次，期望 400。①七种写法的落盘读数（三轮独立取样）：朴素读改写 199/196/197（丢 201/204/203，另有 JSONDecodeError 13/14/16——open('w') 先截断，读者读到半截）；写临时文件+os.replace 195/194/196（丢 205/206/204，另有 PermissionError 201/202/198 即 198/197/195 次 winerror=32 共享冲突 + 3/2/2 次 winerror=5 + 零星 CRT 层 errno=13）——原子写把「读到残缺」换成「替换被拒」，丢得不比朴素写法少；msvcrt.locking 400/400/400；O_CREAT|O_EXCL 锁文件 400/400/400；SQLite BEGIN IMMEDIATE 400/400/400；append 模式追加 373/369/378 行（丢 27/31/22）；os.O_APPEND 追加 372/363/361 行（丢 28/37/39），两种追加都是 torn=0 dup=0——没有坏行也没有重行，就是凭空少几十行（定位到末尾与写入不是同一个原子操作）。②耗时代价：naive 0.78-0.81s、replace 1.44-1.47s、xlock 1.67s、flock 1.86s、sqlite 3.01-3.05s，锁买的是 expected==final。③写者数扩展（每个 150 次、临界区 2ms）：naive 1/2/4 个写者落盘 150/151/159（丢 0/149/441，比例 49.7%/73.5%），flock 与 sqlite 全对；去掉人为延迟（每个 500 次）：naive 2 写者 513/1000（丢 487=48.7%）、4 写者 606/2000（丢 1394=69.7%），flock 全对——「加了 sleep 才复现」是自我欺骗。④崩溃语义（杀掉持锁者，2 次重复）：flock 锁文件留在盘上（2/2）但下一个写者 0.000s 拿到锁（2/2）；xlock 锁文件留下 2/2 且下一个写者 6.003s/6.001s 超时拿不到（2/2）——「文件在」不等于「锁还在」。⑤Windows 特有点：锁文件处于 delete-pending 时 CREATE_NEW 返回 ERROR_ACCESS_DENIED（PermissionError errno=13）而不是 ERROR_FILE_EXISTS，把它当致命错误 8 轮里 4 轮落盘 399/396/399/399（3200 次丢 7 次=0.22%），同一个分支改成「忙、继续自旋」后 8/8 轮精确 400 零报错。⑥判活的坑：OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) 在测试进程自己还攥着句柄时对已退出进程返回句柄、GetLastError=0（判成活着，0.003ms），CloseHandle 之后才返回 NULL + winerror=87（0.003ms）；tasklist /FI 在「没查到」时退出码仍是 0、输出中文提示「没有运行的任务匹配指定标准。」，耗时 50.4-61.5ms（5 次）。⑦自纠一段：先怀疑 O_EXCL 不原子，专门做了双进程 268 次进入事件的时间戳交叠检测，跨进程交叠 0 次；真正的差额来自我自己的记账代码——把 traceback 列表塞进「异常类型→次数」字典导致 sum(int+list) 抛 TypeError，worker 在 return 处崩溃被主进程读成 done=0/errors=1。⑧验收断言与 12 条上线清单、7 场景选型表（单进程多线程/多进程同机/长临界区/只读快照/跨机器/追加日志/需审计），工具六子命令 race/crash/all/selftest 与退出码 0/2/3/5，样本文件 7 个（三轮七种写法、写者数扩展、崩溃接管、互斥交叠、判活耗时）。⑨边界声明 8 条：只测本机本文件系统、进程级并发非线程/非分布式、2ms 临界区是人造的、msvcrt 只测 Windows 未测 fcntl、SQLite 未测 WAL 与共享盘、时钟刻度 0.5ms/100ns、A/B 各 8 轮只够说差异稳定复现、只量化丢更新不谈一致性级别。">
+    <meta name="keywords" content="共享状态,并发写文件,丢更新,lost update,竞态条件,read-modify-write,原子写,os.replace,MoveFileEx,ERROR_SHARING_VIOLATION,winerror 32,winerror 5,PermissionError 13,JSONDecodeError,半截文件,文件锁,msvcrt.locking,fcntl.flock,锁文件,O_CREAT O_EXCL,CREATE_NEW,delete-pending,ERROR_FILE_EXISTS,锁超时,死锁,崩溃恢复,持锁进程被杀,pid 判活,OpenProcess,GetLastError 87,tasklist 退出码 0,SQLite BEGIN IMMEDIATE,busy_timeout,WAL,O_APPEND,追加日志丢行,日志原子性,多进程 CLI,Agent 状态文件,计数器,幂等,事件表,队列单写者,验收断言,expected==final,selftest,退出码门禁,Windows 并发,自动化可靠性">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-shared-state-locking-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>两个进程各加 200 次，落盘只剩 196：原子写保证的是「不残缺」，共享状态要的是「不丢更新」</h1>
+<p>一份 <code>counter.json</code>，内容是 <code>{"n": N}</code>。两个进程各自循环 200 次：读出来、加一、写回去。</p>
+<p>期望 400。实际落盘 196。</p>
+<p>这不是并发库写错了，是<strong>「原子」这个词被用在了错的地方</strong>：<code>os.replace</code> 保证的是读者不会看到一个写了一半的文件，它一个字都没承诺过两个写者不会互相覆盖。而 Agent 的绝大多数状态文件——计数器、已发清单、任务队列、额度账本——要的恰恰是后一件事。</p>
+<p>下面每个读数都是 2026-12-04 在本机（Windows 11 10.0.28000 / CPython 3.11.15 / 64 位 / NTFS）真实跑出来的，工具 <code>tools/lockstate/shared_state_probe.py</code> 可重跑复算，<code>selftest</code> 14/14。</p>
+<h2>一、七种写法，同一个计数器</h2>
+<p>每轮：2 个写者 × 200 次，临界区里 <code>sleep 2ms</code>（这 2ms 不是作弊，是真实临界区——算一次增量、调一个 API、拼一段 prompt——的缩影；不加延迟的读数在第三节单列）。三轮独立取样：</p>
+<table>
+<thead>
+<tr>
+<th>写法</th>
+<th>落盘</th>
+<th>丢</th>
+<th>报错</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>naive</code> 读→改→写回</td>
+<td>199 / 196 / 197</td>
+<td>201 / 204 / 203</td>
+<td><code>JSONDecodeError</code> 13 / 14 / 16</td>
+</tr>
+<tr>
+<td><code>replace</code> 写临时文件 + <code>os.replace</code></td>
+<td>195 / 194 / 196</td>
+<td>205 / 206 / 204</td>
+<td><code>PermissionError</code> 201 / 202 / 198</td>
+</tr>
+<tr>
+<td><code>flock</code> <code>msvcrt.locking</code></td>
+<td><strong>400 / 400 / 400</strong></td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>xlock</code> <code>O_CREAT\|O_EXCL</code> 锁文件</td>
+<td><strong>400 / 400 / 400</strong></td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>sqlite</code> <code>BEGIN IMMEDIATE</code></td>
+<td><strong>400 / 400 / 400</strong></td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>append</code> <code>open(..., "a")</code> 每次一行</td>
+<td>373 / 369 / 378 行</td>
+<td>27 / 31 / 22 行</td>
+<td>0（<code>torn=0 dup=0</code>）</td>
+</tr>
+<tr>
+<td><code>append_raw</code> <code>os.O_APPEND</code> 每次一行</td>
+<td>372 / 363 / 361 行</td>
+<td>28 / 37 / 39 行</td>
+<td>0（<code>torn=0 dup=0</code>）</td>
+</tr>
+</tbody>
+</table>
+<p>耗时（同一轮里的相对值）：<code>naive</code> 0.78–0.81 s，<code>replace</code> 1.44–1.47 s，<code>xlock</code> 1.67–1.68 s，<code>flock</code> 1.86–1.88 s，<code>sqlite</code> 3.01–3.05 s，<code>append</code> 0.13 s。</p>
+<p>三条一眼能看出的东西：</p>
+<ol>
+<li><strong>朴素写法的落盘数不是「接近 400」，是「接近 200」</strong>——相当于两个写者里有一个的更新基本全没了。丢的比例接近 1−1/N，因为最后留在盘上的近似是某一个写者的私有副本。</li>
+<li><strong><code>replace</code> 一样丢，而且丢得不比 <code>naive</code> 少</strong>。原子写把「读到半截文件」换成了「替换被拒绝」，两种都让这次更新消失。</li>
+<li><strong>三种锁一行不差，代价是 2.3–3.9 倍耗时</strong>（<code>naive</code> 0.81 s → <code>xlock</code> 1.68 s → <code>flock</code> 1.86 s → <code>sqlite</code> 3.05 s）。锁不是免费的，但它买的东西是可计算的：<code>expected == final</code>。</li>
+</ol>
+<h2>二、<code>replace</code> 的报错，全是 Windows 的共享模式</h2>
+<p><code>naive</code> 那 13–16 次 <code>JSONDecodeError</code> 很好解释：<code>open(path, "w")</code> 先截断再写，读者恰好在截断之后、写满之前打开，就读到一个空文件或半截 JSON。</p>
+<p><code>replace</code> 没有这个问题——读者永远看到完整的旧文件或完整的新文件。它遇到的是另一件事，201 次报错的构成：</p>
+<table>
+<thead>
+<tr>
+<th>winerror</th>
+<th>次数（三轮）</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>32</td>
+<td>198 / 197 / 195</td>
+<td><code>ERROR_SHARING_VIOLATION</code>：目标文件正被另一个句柄打开</td>
+</tr>
+<tr>
+<td>5</td>
+<td>3 / 2 / 2</td>
+<td><code>ERROR_ACCESS_DENIED</code></td>
+</tr>
+<tr>
+<td>无（CRT 层）</td>
+<td>0 / 3 / 1</td>
+<td><code>os.replace</code> 直接抛 <code>PermissionError 13</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>os.replace</code> 在 Windows 上走 <code>MoveFileEx(REPLACE_EXISTING)</code>，它要求目标文件当前<strong>没有任何</strong>没有 <code>FILE_SHARE_DELETE</code> 的打开句柄。CPython 的 <code>open()</code> 在 Windows 上不带 <code>FILE_SHARE_DELETE</code>，所以只要另一个进程正在 <code>open(counter, "r")</code> 读这个文件——哪怕只读、哪怕只读 1 字节、哪怕只读了 0.1 ms——替换就会失败。</p>
+<p>于是「原子写」在单写者场景下是对的配方，在多写者场景下变成了：<strong>写者之间互斥没解决，还额外发明了一种失败模式</strong>。更麻烦的是这种失败是"可重试"的——重试当然能过，但那已经不是"原子"，是"重试到成功为止"。</p>
+<p>正确的用法只有两条路，二选一：</p>
+<ul>
+<li>单写者：所有写操作排进一个队列，落盘只由一个进程做。<code>replace</code> 在这个前提下确实好用。</li>
+<li>多写者：先拿锁，再 <code>replace</code>。锁负责互斥，<code>replace</code> 负责不残缺，两者管的不是同一件事。</li>
+</ul>
+<h2>三、一个写者全对，两个丢一半，四个丢四分之三</h2>
+<p>把写者数从 1 拉到 4（每个 150 次，临界区仍是 2 ms）：</p>
+<table>
+<thead>
+<tr>
+<th>写者数</th>
+<th><code>naive</code> 落盘 / 期望</th>
+<th>丢</th>
+<th><code>flock</code> 落盘 / 期望</th>
+<th><code>sqlite</code> 落盘 / 期望</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>150 / 150</td>
+<td>0</td>
+<td>150 / 150</td>
+<td>150 / 150</td>
+</tr>
+<tr>
+<td>2</td>
+<td>151 / 300</td>
+<td>149（49.7%）</td>
+<td>300 / 300</td>
+<td>300 / 300</td>
+</tr>
+<tr>
+<td>4</td>
+<td>159 / 600</td>
+<td>441（73.5%）</td>
+<td>600 / 600</td>
+<td>600 / 600</td>
+</tr>
+</tbody>
+</table>
+<p>耗时随写者数上升（<code>flock</code> 0.63 → 1.68 → 3.83 s，<code>sqlite</code> 1.21 → 2.35 → 4.68 s），因为临界区真的被串行化了。<code>naive</code> 的耗时几乎不变（0.63 → 0.61 → 0.66 s），因为它的写者们根本没有互相等待——这正是它丢更新的原因。</p>
+<p>「我加了 <code>sleep</code> 才复现出来」是最常见的自我欺骗，所以再去掉这 2 ms，每个 500 次：</p>
+<table>
+<thead>
+<tr>
+<th>写法</th>
+<th>写者</th>
+<th>落盘 / 期望</th>
+<th>丢</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>naive</code></td>
+<td>2</td>
+<td>513 / 1000</td>
+<td>487（48.7%）</td>
+</tr>
+<tr>
+<td><code>naive</code></td>
+<td>4</td>
+<td>606 / 2000</td>
+<td>1394（69.7%）</td>
+</tr>
+<tr>
+<td><code>flock</code></td>
+<td>2</td>
+<td>1000 / 1000</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>flock</code></td>
+<td>4</td>
+<td>2000 / 2000</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p>没有人为延迟，读→改→写这个窗口仍然宽到能被另一个进程踩进去。真实现场里那个窗口通常是几十毫秒（一次 HTTP 调用、一次模型推理），比这里宽两个数量级。</p>
+<h2>四、两种锁，两种死法</h2>
+<p>锁的难点从来不是「怎么加」，是「持锁的人死了怎么办」。让持锁进程在被杀掉之前进了临界区，然后用 <code>taskkill /F /T</code> 干掉它，量下一个写者还能不能拿到锁：</p>
+<table>
+<thead>
+<tr>
+<th>锁</th>
+<th>持锁者确实进了临界区</th>
+<th>杀完之后锁文件还在</th>
+<th>下一个写者拿到锁</th>
+<th>等了多少</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>flock</code>（内核锁）</td>
+<td>是（2/2）</td>
+<td><strong>是（2/2）</strong></td>
+<td><strong>是（2/2）</strong></td>
+<td><strong>0.000 s</strong></td>
+</tr>
+<tr>
+<td><code>xlock</code>（锁文件）</td>
+<td>是（2/2）</td>
+<td><strong>是（2/2）</strong></td>
+<td><strong>否（2/2）</strong></td>
+<td>6.003 s / 6.001 s 超时</td>
+</tr>
+</tbody>
+</table>
+<p>看第 3 列和第 5 列：<strong>两种锁都留下了锁文件，但只有一种还锁着。</strong> 这是锁文件方案最容易被读错的地方——「文件在」是设计上就有的现象，两行都不该当成异常；「拿不到」才是异常。</p>
+<p>于是判据变成两句话：</p>
+<ul>
+<li>内核锁（<code>msvcrt.locking</code> / <code>fcntl.flock</code>）：句柄随进程死亡被内核收回，<strong>进程死 = 锁释放</strong>。代价是锁对象活在句柄里，不能跨机器。</li>
+<li>锁文件（<code>O_CREAT|O_EXCL</code>）：进程死 = <strong>锁永远在</strong>，除非有人删它。所以锁文件里必须写 <code>pid</code> + 进程启动时间，取锁失败时先判活，判定死了再删。</li>
+</ul>
+<p>判活这一步本身也会骗人。对同一个已退出的 pid：</p>
+<table>
+<thead>
+<tr>
+<th>判活方式</th>
+<th>读数</th>
+<th>耗时</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)</code>，测试进程还持有它的句柄</td>
+<td>返回句柄，<code>GetLastError()=0</code>，<strong>判成「活着」</strong></td>
+<td>0.003 ms</td>
+</tr>
+<tr>
+<td>同上，但先 <code>CloseHandle</code> 掉测试进程自己的句柄</td>
+<td>返回 <code>NULL</code>，<code>GetLastError()=87</code>（<code>ERROR_INVALID_PARAMETER</code>）</td>
+<td>0.003 ms</td>
+</tr>
+<tr>
+<td><code>tasklist /FI "PID eq pid" /NH</code></td>
+<td>输出一行「信息: 没有运行的任务匹配指定标准。」，<strong>退出码 0</strong></td>
+<td>50.4–61.5 ms（5 次）</td>
+</tr>
+</tbody>
+</table>
+<p>两个陷阱：</p>
+<ul>
+<li><code>OpenProcess</code> 判的是「进程对象还在不在」，不是「进程还在不在跑」。只要还有任何人攥着它的句柄（你的 <code>Popen</code> 对象、supervisor、调试器），进程对象就不会被销毁，<code>OpenProcess</code> 就照样成功。判活必须连 <code>GetLastError()</code> 一起看，并且别让量具自己先攥住被测对象。</li>
+<li><code>tasklist</code> 在「没查到」时退出码是 0，输出是中文提示而不是空行。想靠退出码判有无，等于把「没查到」和「查到了」算成同一件事。</li>
+</ul>
+<p>还有一条比上面两条更便宜的经验：<code>O_CREAT|O_EXCL</code> 在 Windows 上<strong>不总是</strong>用 <code>FileExistsError</code> 告诉你「已经有人了」。同一个 2 写者 × 200 次的实验，默认写法（把 <code>PermissionError</code> 当致命错误）跑了 8 轮，4 轮落盘 399 或 396：</p>
+<pre><code>final=399  lost=1  error_kinds={&quot;PermissionError errno=13&quot;: 1}
+final=396  lost=4  error_kinds={&quot;PermissionError errno=13&quot;: 4}
+final=399  lost=1  error_kinds={&quot;PermissionError errno=13&quot;: 1}
+final=399  lost=1  error_kinds={&quot;PermissionError errno=13&quot;: 1}
+</code></pre>
+<p>4 轮共丢 7 次更新（3,200 次里的 0.22%）。同一个文件、同一份代码，只把 <code>PermissionError</code> 从「致命」改成「忙，继续自旋」，8 轮全部 400、零报错：</p>
+<table>
+<thead>
+<tr>
+<th><code>PermissionError errno=13</code> 的处理</th>
+<th>8 轮结果</th>
+<th>丢</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>当成致命错误（跳过这次更新）</td>
+<td>4/8 轮不齐，399/396/399/399</td>
+<td>7</td>
+</tr>
+<tr>
+<td>当成「忙」（自旋重试）</td>
+<td>8/8 轮精确 400</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p>原因是 Windows 的文件处于 <code>delete-pending</code>（另一个句柄刚删掉它、还没真正落定）时，<code>CREATE_NEW</code> 返回的是 <code>ERROR_ACCESS_DENIED</code>，不是 <code>ERROR_FILE_EXISTS</code>。把它当致命错误处理，就是你亲手把「锁有人占」翻译成「这次不做了」，而且悄无声息。</p>
+<h2>五、追加也不是原子的，而且丢得更安静</h2>
+<p>「日志用追加所以安全」这个假设在 Windows 上不成立。2 个进程各追加 200 行（每行 187 字节），三轮回读：</p>
+<table>
+<thead>
+<tr>
+<th>写法</th>
+<th>落盘行数 / 400</th>
+<th>丢</th>
+<th>半截行</th>
+<th>重复行</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>open(path, "a")</code> 每次开一次写一行</td>
+<td>373 / 369 / 378</td>
+<td>27 / 31 / 22</td>
+<td><strong>0</strong></td>
+<td><strong>0</strong></td>
+</tr>
+<tr>
+<td><code>os.open(O_APPEND)</code> + <code>os.write</code> 每次</td>
+<td>372 / 363 / 361</td>
+<td>28 / 37 / 39</td>
+<td><strong>0</strong></td>
+<td><strong>0</strong></td>
+</tr>
+</tbody>
+</table>
+<p>丢 5%–10% 的行，而 <code>torn=0</code>、<code>dup=0</code>：<strong>没有任何一行是坏的，也没有任何一行是重的，就是凭空少了几十行。</strong> 这比「写坏了」难查得多——校验和、schema、行格式检查全部通过，只有「数一下行数」才发现对不上。</p>
+<p>机制是「定位到文件末尾」和「写入」不是同一个原子操作：CRT 的 <code>O_APPEND</code> 在每次 <code>write</code> 前把位置移到当时的末尾，两个进程同时做的事就是「都定位到第 373 行开头，然后各自写 187 字节」，后写的那个把先写的整行盖掉。187 字节落在一个扇区里，所以既不会被撕开、也不会重复，只会消失。</p>
+<p>单写者 + 队列仍然是最省事的答案；如果一定要多写者追加，锁住整段追加，或者让每个写者写自己的文件（本工具的 <code>append</code> 回读逻辑就是按「(写者, 序号) 唯一」来判重的）。</p>
+<h2>六、我在这个问题上先怀疑错了对象</h2>
+<p>上面那张 399/396 的表，第一版读到的现象是「<code>xlock</code> 偶发少 1–2 次，且 worker 侧零异常」。零异常意味着没有跳过任何一次迭代——那唯一的解释就是互斥被破坏了。于是我写了个专门的实验：两个进程各 400 次进入/退出临界区，每次把时间戳写进事件日志，再扫一遍有没有跨写者的交叠。</p>
+<p>结果：<strong>268 次进入事件，跨进程交叠 0 次。</strong> <code>O_CREAT|O_EXCL</code> 是原子的，我的怀疑是错的。</p>
+<p>继续往下追，真正的差额出在我自己的记账代码：为了留一份异常现场，我把 <code>traceback.format_exc()</code> 拆成几行塞进了那个「异常类型 → 次数」的字典，于是 <code>sum(errs.values())</code> 变成 <code>int + list</code>：</p>
+<pre><code>TypeError: unsupported operand type(s) for +: 'int' and 'list'
+</code></pre>
+<p>worker 在 <code>return</code> 那一行崩掉，主进程把它读成 <code>{"done": 0, "errors": 1}</code>——<strong>工具报的异常，最后是工具自己的记账 bug。</strong> 修掉之后（trace 单独存一个字段）才有上面那张干净的 A/B 表。</p>
+<p>两条经验写在这里：</p>
+<ul>
+<li>判据必须能失败，但读数异常时<strong>先怀疑量具</strong>。一个「零异常却丢了数」的读数，比「有异常丢了数」可疑得多，因为它逼你去假设一个更罕见的机制。</li>
+<li>数一遍的次数要能对得上账：<code>sum(worker.done) + 崩溃数 == expected</code>。对不上账的读数不该进入结论。</li>
+</ul>
+<h2>七、选型：按「谁可能同时写」来选，不是按「哪个写法高级」</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>写法</th>
+<th>理由</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>单进程多线程改内存态</td>
+<td><code>threading.Lock</code></td>
+<td>不需要碰盘</td>
+</tr>
+<tr>
+<td>多进程同机改一个文件（毫秒级临界区）</td>
+<td><code>msvcrt.locking</code>（Windows）/ <code>fcntl.flock</code>（POSIX）</td>
+<td>内核管生命周期，进程死锁自动释放</td>
+</tr>
+<tr>
+<td>临界区里有网络调用、可能几十秒</td>
+<td>数据库 <code>BEGIN IMMEDIATE</code>（SQLite 即可）</td>
+<td>锁有超时、有事务回滚、有唯一约束兜底</td>
+</tr>
+<tr>
+<td>只读快照（配置、构建产物）</td>
+<td>临时文件 + <code>os.replace</code></td>
+<td>前提是<strong>单写者</strong>；读者拿到的一定是完整版本</td>
+</tr>
+<tr>
+<td>跨机器</td>
+<td>数据库行锁 / 对象存储的条件写（<code>If-Match</code>、<code>If-None-Match</code>）</td>
+<td>本机的任何文件锁都过不了网</td>
+</tr>
+<tr>
+<td>追加日志</td>
+<td>单写者 + 队列</td>
+<td>多写者追加在 Windows 上会静默吞行</td>
+</tr>
+<tr>
+<td>需要事后审计</td>
+<td>事件表（只插入，不更新）+ 物化视图</td>
+<td>不需要读-改-写，就不会丢更新</td>
+</tr>
+</tbody>
+</table>
+<h2>八、验收：断言要能抓住「少了一次」</h2>
+<p>大多数并发缺陷的测试之所以是绿的，是因为断言问的是「有没有报错」，而不是「数对不对」。把断言换成下面这几条，同一份代码立刻变红：</p>
+<pre><code class="language-python"># 差：只证明进程跑完了
+assert proc.returncode == 0
+
+# 差：只证明文件存在
+assert os.path.exists(&quot;state.json&quot;)
+
+# 好：证明「做过的活」和「记下的账」相等
+assert final == procs * n, f&quot;丢了 {procs * n - final} 次&quot;
+
+# 好：证明写到盘上的每个值都不重复、不跳号
+values = [r[&quot;n&quot;] for r in history]
+assert values == sorted(set(values)), &quot;出现重复值 = 有两次读到了同一个旧值&quot;
+
+# 好：崩溃路径也断言一次
+assert lock_is_free_after(kill(holder)), &quot;持锁进程死了，锁没释放&quot;
+</code></pre>
+<p>上线清单（12 条）：</p>
+<ol>
+<li>找出所有「读一个文件 → 改动 → 写回」的地方，数清楚有几个写者。</li>
+<li>写者 &gt; 1 就必须有互斥；<code>os.replace</code> 不算互斥。</li>
+<li>单机多进程优先内核锁；临界区里有 IO 就换成数据库事务。</li>
+<li>锁文件里写 <code>pid</code> + 进程启动时间，取锁失败先判活再决定是否接管。</li>
+<li>Windows 上 <code>O_EXCL</code> 的 <code>PermissionError</code> 当「忙」处理，不要当致命错误。</li>
+<li>判活不要只看 <code>OpenProcess</code> 返回值，连 <code>GetLastError()</code> 一起；也别让测试工具自己攥着句柄。</li>
+<li>任何「追加日志」，先数一遍行数再相信它。</li>
+<li>计数器/额度类状态用「事件表 + 求和」代替「读改写」，从根上消掉丢更新。</li>
+<li>回读校验只比 <code>expected</code> 和 <code>final</code>，不比「有没有异常」。</li>
+<li>崩溃路径要单独测：杀掉持锁者，量下一个写者多久能拿到锁。</li>
+<li>拒绝把「超时了所以跳过」当成正常路径——那正是 0.22% 无声丢失的来源。</li>
+<li>把这一轮读数存成样本文件，下次改代码先跑同一套。</li>
+</ol>
+<h2>九、工具与复算</h2>
+<pre><code class="language-bash">python tools/lockstate/shared_state_probe.py selftest                    # 14 项断言，退出码 0/5
+python tools/lockstate/shared_state_probe.py all --procs 2 --n 200 --sleep 2 \
+       --json samples/final_2x200_r1.json                                # 七种写法一轮
+python tools/lockstate/shared_state_probe.py race --mode xlock --procs 2 --n 200 --strict-xlock
+python tools/lockstate/shared_state_probe.py crash --mode xlock          # 杀掉持锁者，量接管
+</code></pre>
+<p>退出码：<code>0</code> 声明与读数相符，<code>2</code> 某个「应当精确」的模式没对上，<code>3</code> 零输入或参数非法，<code>5</code> 自检失败。样本在 <code>tools/lockstate/samples/</code>：<code>final_2x200_r{1,2,3}.json</code>（七种写法三轮）、<code>scaling.json</code>（写者数 1/2/4 + 无延迟读数）、<code>crash_flock_xlock.json</code>（杀持锁者）、<code>xlock_exclusivity.json</code>（268 次进入事件、交叠 0）、<code>stale_check_cost.json</code>（判活耗时）。</p>
+<h2>边界声明</h2>
+<ol>
+<li>全部读数只属于本机本次：Windows 11 10.0.28000、NTFS、CPython 3.11.15、AMD Ryzen 7 9700X、32 GB DDR5。换文件系统（ReFS、ext4、APFS）、换 Python 版本、换杀毒策略，绝对值都会变。</li>
+<li>这是<strong>进程级</strong>并发，不是线程级，也不是分布式。跨机器的「同一份状态」用文件锁是错的，本文不给方案。</li>
+<li>临界区的 2 ms 是人造的；第三节单列了 <code>sleep=0</code> 的读数作为对照，但真实业务里的窗口通常是几十毫秒到几秒，丢的比例只会更高。</li>
+<li><code>msvcrt.locking</code> 只测了 Windows；<code>fcntl.flock</code>、POSIX 上的 <code>O_EXCL</code> delete-pending 行为本文没有测量，不要照抄结论。</li>
+<li><code>sqlite</code> 模式用的是 <code>BEGIN IMMEDIATE</code> + <code>busy_timeout=5000</code>，没测 WAL、没测多机共享盘上的 SQLite（那是另一个已知会坏的场景）。</li>
+<li>定时器精度：Windows 上 <code>time.time()</code> 的刻度约 0.5 ms、<code>time.perf_counter()</code> 约 100 ns，本文所有耗时都在毫秒级以上，够用；更细的结论需要先校准量具。</li>
+<li><code>xlock</code> 的 A/B 各 8 轮，样本量只够说「这一档差异稳定复现」，不够说精确概率。</li>
+<li>本文只量化「丢更新」，不讨论数据一致性级别（线性一致、快照隔离等）。文件系统不提供这些东西，锁也不提供——它只提供互斥。</li>
+</ol>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>

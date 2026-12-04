@@ -1,0 +1,166 @@
+[
+  {
+    "mode": "naive",
+    "procs": 1,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 150,
+    "final": 150,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 0.633,
+    "error_kinds": {}
+  },
+  {
+    "mode": "naive",
+    "procs": 2,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 300,
+    "final": 151,
+    "lost": 149,
+    "errors": 8,
+    "seconds": 0.612,
+    "error_kinds": {
+      "JSONDecodeError": 8
+    }
+  },
+  {
+    "mode": "naive",
+    "procs": 4,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 600,
+    "final": 159,
+    "lost": 441,
+    "errors": 21,
+    "seconds": 0.655,
+    "error_kinds": {
+      "JSONDecodeError": 21
+    }
+  },
+  {
+    "mode": "flock",
+    "procs": 1,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 150,
+    "final": 150,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 0.634,
+    "error_kinds": {}
+  },
+  {
+    "mode": "flock",
+    "procs": 2,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 300,
+    "final": 300,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 1.681,
+    "error_kinds": {}
+  },
+  {
+    "mode": "flock",
+    "procs": 4,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 600,
+    "final": 600,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 3.832,
+    "error_kinds": {}
+  },
+  {
+    "mode": "sqlite",
+    "procs": 1,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 150,
+    "final": 150,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 1.213,
+    "error_kinds": {}
+  },
+  {
+    "mode": "sqlite",
+    "procs": 2,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 300,
+    "final": 300,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 2.353,
+    "error_kinds": {}
+  },
+  {
+    "mode": "sqlite",
+    "procs": 4,
+    "n": 150,
+    "sleep_ms": 2.0,
+    "expected": 600,
+    "final": 600,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 4.676,
+    "error_kinds": {}
+  },
+  {
+    "mode": "naive",
+    "procs": 2,
+    "n": 500,
+    "sleep_ms": 0.0,
+    "expected": 1000,
+    "final": 513,
+    "lost": 487,
+    "errors": 4,
+    "seconds": 0.752,
+    "error_kinds": {
+      "JSONDecodeError": 4
+    }
+  },
+  {
+    "mode": "naive",
+    "procs": 4,
+    "n": 500,
+    "sleep_ms": 0.0,
+    "expected": 2000,
+    "final": 606,
+    "lost": 1394,
+    "errors": 36,
+    "seconds": 0.882,
+    "error_kinds": {
+      "JSONDecodeError": 36
+    }
+  },
+  {
+    "mode": "flock",
+    "procs": 2,
+    "n": 500,
+    "sleep_ms": 0.0,
+    "expected": 1000,
+    "final": 1000,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 1.978,
+    "error_kinds": {}
+  },
+  {
+    "mode": "flock",
+    "procs": 4,
+    "n": 500,
+    "sleep_ms": 0.0,
+    "expected": 2000,
+    "final": 2000,
+    "lost": 0,
+    "errors": 0,
+    "seconds": 4.023,
+    "error_kinds": {}
+  }
+]

@@ -1,0 +1,38 @@
+[
+  {
+    "mode": "flock",
+    "holder_had_lock": true,
+    "killed_at_s": 0.0,
+    "lockfile_left_behind": true,
+    "next_writer_acquired": true,
+    "next_writer_wait_s": 0.0,
+    "error": null
+  },
+  {
+    "mode": "flock",
+    "holder_had_lock": true,
+    "killed_at_s": 0.0,
+    "lockfile_left_behind": true,
+    "next_writer_acquired": true,
+    "next_writer_wait_s": 0.0,
+    "error": null
+  },
+  {
+    "mode": "xlock",
+    "holder_had_lock": true,
+    "killed_at_s": 0.0,
+    "lockfile_left_behind": true,
+    "next_writer_acquired": false,
+    "next_writer_wait_s": 6.003,
+    "error": "lockfile busy > 6.0s: C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\lockcrash_ip21zkfw\\state.lock"
+  },
+  {
+    "mode": "xlock",
+    "holder_had_lock": true,
+    "killed_at_s": 0.0,
+    "lockfile_left_behind": true,
+    "next_writer_acquired": false,
+    "next_writer_wait_s": 6.001,
+    "error": "lockfile busy > 6.0s: C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\lockcrash_a3g8dsu9\\state.lock"
+  }
+]
