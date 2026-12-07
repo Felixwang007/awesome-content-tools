@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>120 MB 的日志要 515 MB 才读得动：九种读法九个峰值，限额 300 MB 时它报的是 TypeError</title>
+    <meta name="description" content="2026-12-07 本机实测（Windows 11 10.0.28000 / CPython 3.11.15 / 64 位 / 32 GB 内存，工具 tools/mem/bigfile_probe.py 可复算、selftest 15/15）：同一份 120.01 MiB 日志（1,406,000 行、平均 89.5 B/行、70.3 字符/行、含中文），九种读法的峰值工作集（基线 17.8 MB）——①逐行迭代 18.0 MB（0.15×，0.26 s）②二进制分块 read(1MB).count(b'\n') 19.8 MB（0.17×，0.08 s，最快且不解码）③mmap 分块扫描 138.9 MB（1.16×，0.11 s）④readlines 327.2 MB（2.73×）⑤read_bytes().decode() 327.6 MB（2.73×）⑥read_text 514.9 MB（4.29×）⑦read().splitlines() 518.5 MB（4.32×）⑧subprocess capture_output 234.0 MB（1.95×），加 text=True 515.1 MB（4.29×）⑨json.load 读 120 MiB JSON（352,921 条）509.2 MB（4.24×），而同等内容 JSONL 逐行 json.loads 只用 17.8 MB（0.15×）。两点定斜率（30.04 MiB → 120.01 MiB，每多 1 MB 文件多占多少）：流式 ≈ 0、mmap 1.00、capture_output(bytes) 1.73、readlines/read_bytes 2.56、read_text/capture_text 4.14，即整读是线性放大而不是常数。4.14 可逐项验算：日志 0.785 字符/字节，中文使紧凑表示为 2 B/字符（sys.getsizeof = 51+2n）→ 解码整串 1.57，加原始 bytes 1.0 = 2.57（read_bytes 实测 2.56 吻合），read_text 走 TextIOWrapper 再持一份分块串 +1.57；readlines 按行记账（51 B 头 + 2 B/字符 + 8 B 列表指针 + 1.125 扩容），因此行越短越亏——同为 30 MB 纯 ASCII 夹具，20 B/行 157.6 MB（5.25×）而 200 B/行 60.1 MB（1.97×），翻 2.7 倍，同时 read_text 纹丝不动（2.61/2.60×）。真实限额实测（Windows Job Object 私有提交上限，不是 ulimit）：300 MB 限额下 read_text/splitlines/readlines 全部 rc=1 MemoryError（0.13/0.12/0.49 s），但 capture_text 报的是 TypeError: object of type 'NoneType' has no len()——MemoryError 死在 subprocess 的 _readerthread 解码里，主线程拿到 stdout=None，按 MemoryError 过滤日志永远抓不到；128 MB 限额下 capture_bytes 更糟，它不报错而是把管道读端卡死、子进程写阻塞，直到 300.01 s 被我超时杀掉（OOM 表现为挂死）；mmap 在 128 MB 限额下峰值 146.0 MB 仍 rc=0，因为 Job Object 限的是私有提交量、文件映射页不计入——峰值工作集不能反推会不会被容器杀；同限额下逐行迭代 19.24 MB、分块 21.19 MB 照常跑完。流式改写实测：筛 351,500 条 ERROR、留 5 条样本，峰值 16.6 MB、0.296 s（同任务 read_text 515 MB、0.29 s——时间一样、内存 31 倍）。含预算公式（峰值 ≈ 18 MB + k×文件大小，k = 0/1.0/1.7/2.6/4.1）与容器反查表（512 MB→整读上限 120 MB、1 GB→255 MB、8 GB→2.0 GB）、五条可直接抄的流式模板（二进制分块 count、逐行早退、JSONL 或 raw_decode、子进程输出落文件、入口 getsize 闸门）、10 条上线清单、9 条边界声明（重复 6 次 read_text 成 515.3–515.4 与 540.4–540.6 两簇、倍率是「文件形态×读法」的属性而非读法自身属性、未测 pandas/32 位/ijson）、工具四子命令 bench/one/memcap/selftest 与退出码 0 正常/2 前置不满足/3 自检失败，以及一次自纠：第一版自检在同一进程里连测六种读法，CPython arena 不把内存还给系统导致后测的读法继承水位，得到「流式也随文件变大（19.9→37.8 MB）」的假结论，改成每种读法独立子进程后假象消失。">
+    <meta name="keywords" content="大文件读取,内存峰值,峰值工作集,WorkingSet,GetProcessMemoryInfo,MemoryError,read_text,readlines,splitlines,read_bytes,json.load,capture_output,text=True,流式读取,分块读,二进制 count,mmap,JSONL,raw_decode,Job Object,进程内存限额,容器 OOM,cgroup,私有提交量,TypeError NoneType has no len,读线程,_readerthread,管道死锁,超时,字符宽度,UCS-2,str 头开销,列表扩容,行长度 短行 长行,预算公式,线性斜率,agent 工程,自动化可靠性,selftest,退出码,零输入不是干净输入">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-large-file-memory-budget-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>120 MB 的日志要 515 MB 才读得动：九种读法九个峰值，限额 300 MB 时它报的是 <code>TypeError</code></h1>
+<p>Agent 接到一句话：「看下这个日志，为什么昨天同步失败了」。</p>
+<p>它选了最自然的一行：<code>text = Path("app.log").read_text()</code>。</p>
+<p>文件 120 MB。脚本跑完，什么都没打印，进程退出码 1。如果你在容器里跑，通常连退出码都看不到——沙箱直接把它杀了。</p>
+<p>同一份文件，换成逐行读，19 MB 就够，还更快（0.26 s vs 0.29 s）。</p>
+<p>下面每个读数都是 2026-12-07 在本机（Windows 11 10.0.28000 / CPython 3.11.15 / 64 位 / NTFS / 32 GB 内存）真跑出来的。工具 <code>tools/mem/bigfile_probe.py</code> 可重跑复算，<code>selftest</code> 15/15。夹具是自己生成的两份日志（30.04 MiB / 352,000 行，120.01 MiB / 1,406,000 行，平均每行 89.5 字节、70.3 个字符），外加一份 120 MiB 的 JSON 与等量 JSONL。</p>
+<h2>一、先把「读一个文件」拆成九种动作</h2>
+<p>同一个 120 MB 文件，九种读法，九个峰值。表的最后一列是我最想让你看的：<strong>整读并不更快</strong>。</p>
+<table>
+<thead>
+<tr>
+<th>读法</th>
+<th>峰值工作集</th>
+<th>相对文件</th>
+<th>耗时</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>for line in fh</code> 逐行迭代</td>
+<td><strong>18.0 MB</strong></td>
+<td>0.15×</td>
+<td>0.26 s</td>
+<td>流式，峰值 ≈ 解释器基线</td>
+</tr>
+<tr>
+<td>二进制分块 <code>fh.read(1MB).count(b"\n")</code></td>
+<td><strong>19.8 MB</strong></td>
+<td>0.17×</td>
+<td><strong>0.08 s</strong></td>
+<td>不做解码，最快</td>
+</tr>
+<tr>
+<td><code>mmap</code> + 分块 <code>count</code></td>
+<td>138.9 MB</td>
+<td>1.16×</td>
+<td>0.11 s</td>
+<td>映射页算 RSS，但不占提交量</td>
+</tr>
+<tr>
+<td><code>fh.readlines()</code></td>
+<td>327.2 MB</td>
+<td>2.73×</td>
+<td>0.34 s</td>
+<td>每行一个 str 对象</td>
+</tr>
+<tr>
+<td><code>Path.read_bytes().decode()</code></td>
+<td>327.6 MB</td>
+<td>2.73×</td>
+<td>0.10 s</td>
+<td>字节 + 整串</td>
+</tr>
+<tr>
+<td><code>Path.read_text()</code></td>
+<td><strong>514.9 MB</strong></td>
+<td><strong>4.29×</strong></td>
+<td>0.29 s</td>
+<td>字节 + 分块串 + 拼接串</td>
+</tr>
+<tr>
+<td><code>fh.read().splitlines()</code></td>
+<td>518.5 MB</td>
+<td>4.32×</td>
+<td>0.29 s</td>
+<td>整串 + 行列表</td>
+</tr>
+<tr>
+<td><code>subprocess.run(capture_output=True)</code></td>
+<td>234.0 MB</td>
+<td>1.95×</td>
+<td>0.22 s</td>
+<td>抓 120 MB 输出（bytes）</td>
+</tr>
+<tr>
+<td>同上 + <code>text=True</code></td>
+<td><strong>515.1 MB</strong></td>
+<td>4.29×</td>
+<td>0.38 s</td>
+<td>再解码一份 str</td>
+</tr>
+<tr>
+<td><code>json.load</code> 读 120 MB JSON</td>
+<td>509.2 MB</td>
+<td>4.24×</td>
+<td>1.08 s</td>
+<td>35.3 万条记录对象</td>
+</tr>
+<tr>
+<td>逐行 <code>json.loads</code>（JSONL）</td>
+<td><strong>17.8 MB</strong></td>
+<td>0.15×</td>
+<td>0.77 s</td>
+<td>同等内容，峰值回到基线</td>
+</tr>
+</tbody>
+</table>
+<p>基线（一个只 import 了标准库的空 Python 进程工作集）是 17.8 MB。所以「流式读法占 18 MB」不是它省到了 0，而是它<strong>根本没有文件大小的项</strong>。</p>
+<p>两份不同大小的文件一比，这条更硬：</p>
+<table>
+<thead>
+<tr>
+<th>读法</th>
+<th>30.04 MiB</th>
+<th>120.01 MiB</th>
+<th>斜率（每多 1 MB 文件）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>逐行迭代</td>
+<td>18.1 MB</td>
+<td>18.0 MB</td>
+<td><strong>≈ 0</strong></td>
+</tr>
+<tr>
+<td>分块 count</td>
+<td>19.9 MB</td>
+<td>19.8 MB</td>
+<td><strong>≈ 0</strong></td>
+</tr>
+<tr>
+<td><code>mmap</code> 扫描</td>
+<td>48.9 MB</td>
+<td>138.9 MB</td>
+<td>1.00 MB</td>
+</tr>
+<tr>
+<td><code>capture_output</code>（bytes）</td>
+<td>78.5 MB</td>
+<td>234.0 MB</td>
+<td>1.73 MB</td>
+</tr>
+<tr>
+<td><code>readlines</code> / <code>read_bytes</code></td>
+<td>96.6 / 97.2 MB</td>
+<td>327.2 / 327.6 MB</td>
+<td>2.56 MB</td>
+</tr>
+<tr>
+<td><code>read_text</code> / <code>capture_text</code></td>
+<td>142.0 / 142.7 MB</td>
+<td>514.9 / 515.1 MB</td>
+<td><strong>4.14 MB</strong></td>
+</tr>
+</tbody>
+</table>
+<p>斜率 4.14 的意思是：<strong>文件每多 1 MB，进程要多占 4.14 MB</strong>。它们不是同一个数量级，差的是一个常数。</p>
+<h2>二、4.14 倍和 2.56 倍，不是玄学，是三个可验的加数</h2>
+<p>先把字符和字节的关系称出来：这份日志 125,837,000 字节解码出 98,841,800 个字符，<strong>0.785 字符/字节</strong>。日志里有中文，所以 CPython 的紧凑表示退化成每字符 2 字节（<code>sys.getsizeof</code> 实测：<code>51 + 2×字符数</code>，纯 ASCII 串是 <code>51 + 1×字符数</code>）。</p>
+<p>于是每个「文件字节」在内存里的成本可以逐项算：</p>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>每文件字节的成本</th>
+<th>怎么验的</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>原始 bytes 缓冲</td>
+<td>1.00</td>
+<td><code>read_bytes()</code> 峰值 = 2.56×，减去下面的 str 项正好 1.0</td>
+</tr>
+<tr>
+<td>解码后的整串 str</td>
+<td>0.785 × 2 = <strong>1.57</strong></td>
+<td><code>read_bytes().decode()</code> = 1.00 + 1.57 = 2.57×（实测 2.56×）</td>
+</tr>
+<tr>
+<td><code>read_text()</code> 的中间分块串</td>
+<td><strong>+1.57</strong></td>
+<td><code>read_text()</code> 4.14× − <code>read_bytes()</code> 2.56× = 1.58×</td>
+</tr>
+<tr>
+<td><strong>合计（<code>read_text</code>）</strong></td>
+<td><strong>4.14</strong></td>
+<td>实测斜率 4.14，两点各差 0.2 MB 以内</td>
+</tr>
+</tbody>
+</table>
+<p><code>read_text()</code> 走的是 <code>TextIOWrapper.read()</code>：它先把字节按块读进来做增量解码，把每块的结果塞进一个列表，最后 <code>"".join(parts)</code> 再拼出一整串。于是同一批字符在内存里存在过两份——<strong>列表里的块</strong>和<strong>拼好的整串</strong>——峰值撞在 join 的那一刻。</p>
+<p><code>readlines()</code> 的 2.56 倍是另一套账，按行算：</p>
+<pre><code>每行成本 = str 头 51 B + 2 B × 70.3 个字符 + 列表指针 8 B ≈ 200 B
+200 B ÷ 89.5 B/行 ≈ 2.23 倍
+× 列表扩容的 1.125 倍 ≈ 2.5 倍（实测 2.56）
+</code></pre>
+<p><strong>这条公式最重要的推论是：行越短，<code>readlines()</code> 越亏，而且会亏到比 <code>read_text()</code> 还狠。</strong> 我另造了两份纯 ASCII 夹具验证（各 30 MB）：</p>
+<table>
+<thead>
+<tr>
+<th>夹具</th>
+<th>每行字节</th>
+<th>行数</th>
+<th><code>readlines</code> 峰值/倍率</th>
+<th><code>read_text</code> 峰值/倍率</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>20 字节/行（短行）</td>
+<td>20</td>
+<td>1,575,000</td>
+<td><strong>157.6 MB / 5.25×</strong></td>
+<td>78.4 MB / 2.61×</td>
+</tr>
+<tr>
+<td>200 字节/行（长行）</td>
+<td>200</td>
+<td>160,000</td>
+<td>60.1 MB / 1.97×</td>
+<td>79.4 MB / 2.60×</td>
+</tr>
+</tbody>
+</table>
+<p>同样 30 MB，仅仅把行从 20 字节拉长到 200 字节，<code>readlines</code> 的倍率就从 5.25 掉到 1.97——<strong>翻转了 2.7 倍</strong>，而 <code>read_text</code> 几乎不动（2.61 → 2.60）。按公式验算：短行 79 B/行 ÷ 20 B = 3.95×，长行 259 B/行 ÷ 200 B = 1.30×，比值 3.0 倍，与实测的 2.7 倍同量级（差额是列表扩容比例随元素数变化）。</p>
+<p>这解释了为什么<strong>日志文件</strong>比<strong>正文文件</strong>更容易把 <code>readlines()</code> 撑爆：日志恰恰是多行、短行。也解释了为什么「按行读一个 500 MB 日志」的脚本，在自己机器上跑得好好的，换到行更短的机器日志（每行 40–60 字节的访问日志）就 OOM——同样的字节数，行数翻了 3 倍，每个行头都是纯开销。</p>
+<p>顺带一个对照：纯 ASCII 文件里 <code>read_text</code> 的边际成本只有约 2.0 MB/MB（字节 1.0 + 整串 1.0），比含中文日志的 4.14 低一半——<strong>那 2.14 全是「非 ASCII 字符要用 2 字节/字符」付的</strong>。</p>
+<p><code>json.load</code> 的 4.24 倍是第三种账：35.3 万个 dict、字符串、列表，每个对象都有头。它不是「文件 + 一份」，而是「文件 + 一棵对象树」。</p>
+<h2>三、把内存限额真的加上去：崩的样子不是 <code>MemoryError</code></h2>
+<p>峰值读数只能说明「会吃掉多少」，不能说明「到多少会死」。Windows 上没有 <code>ulimit</code>，但有 Job Object：给子进程设 <code>JOBOBJECT_LIMIT_PROCESS_MEMORY</code>，超了就是分配失败。</p>
+<p>同一个 120 MB 文件，两档限额，各跑一遍：</p>
+<table>
+<thead>
+<tr>
+<th>读法</th>
+<th>限额 300 MB</th>
+<th>限额 128 MB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>read_text</code></td>
+<td>rc=1，<code>MemoryError</code>，0.13 s</td>
+<td>rc=1，<code>MemoryError</code>，0.10 s</td>
+</tr>
+<tr>
+<td><code>splitlines</code></td>
+<td>rc=1，<code>MemoryError</code>，0.12 s</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>readlines</code></td>
+<td>rc=1，<code>MemoryError</code>，0.49 s</td>
+<td>rc=1，<code>MemoryError</code>，0.22 s</td>
+</tr>
+<tr>
+<td><code>capture_text</code></td>
+<td>rc=1，<strong>0.34 s</strong>，但报的不是 <code>MemoryError</code>（见下）</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>capture_bytes</code></td>
+<td>—</td>
+<td>rc=1，但<strong>先卡了 300.01 s</strong> 才被我超时杀掉</td>
+</tr>
+<tr>
+<td>逐行迭代</td>
+<td><strong>rc=0</strong>，峰值 19.19 MB，0.34 s</td>
+<td><strong>rc=0</strong>，峰值 19.24 MB，0.37 s</td>
+</tr>
+<tr>
+<td>分块 count</td>
+<td><strong>rc=0</strong>，峰值 21.32 MB，0.17 s</td>
+<td><strong>rc=0</strong>，峰值 21.19 MB，0.18 s</td>
+</tr>
+<tr>
+<td><code>mmap</code> 扫描</td>
+<td><strong>rc=0</strong>，峰值 145.72 MB</td>
+<td><strong>rc=0</strong>，峰值 146.01 MB</td>
+</tr>
+</tbody>
+</table>
+<p>四个细节值得单独说，因为它们决定了 agent 会怎么「误诊」：</p>
+<p><strong>1. 最像线上事故的是 <code>capture_text</code>。</strong> 它确实 OOM 了，但 traceback 是这样两段叠起来的：</p>
+<pre><code>File &quot;subprocess.py&quot;, line 1599, in _readerthread
+    buffer.append(fh.read())
+File &quot;&lt;frozen codecs&gt;&quot;, line 322, in decode
+MemoryError
+Traceback (most recent call last):
+  ...
+    out[&quot;result&quot;] = len(payload)
+TypeError: object of type 'NoneType' has no len()
+</code></pre>
+<p><code>MemoryError</code> 死在<strong>读线程</strong>里（<code>subprocess</code> 的 <code>_readerthread</code> 在解码子进程输出时爆掉），主线程拿到的 <code>r.stdout</code> 是 <code>None</code>，于是抛了个 <code>TypeError</code>。<strong>如果你的日志/告警只按 <code>MemoryError</code> 过滤，这一条永远抓不到。</strong> 你会看到「代码有 bug：对 None 取 len」，然后去查类型错误，查一整天。</p>
+<p><strong>2. 另一种失败是挂死，不是报错。</strong> 128 MB 限额下 <code>capture_bytes</code> 没能在 300 s 内返回：读线程死了以后没人从管道里取字节，子进程写满管道就阻塞，父子一起等着——<strong>OOM 表现为「命令卡住」</strong>。这类事故在 agent 里最容易被记成「超时」，而按超时处理的修法（重试、加大 timeout）只会让它多卡几次。</p>
+<p><strong>3. 峰值超过限额也能跑完：<code>mmap</code> 在 128 MB 限额下峰值 146 MB，rc=0。</strong> 因为 Job Object 限的是<strong>私有提交量</strong>，而 <code>mmap</code> 那些页是文件映射、可回收、不计入提交。所以「峰值 RSS」和「会不会 OOM」不是同一个数：</p>
+<ul>
+<li>判断会不会被容器杀：看提交量（私有字节）；</li>
+<li>判断会不会把整机拖进换页：看工作集。</li>
+</ul>
+<p>两者都能用同一套代码量，但<strong>不能互相替代</strong>。写文档时说「本脚本内存占用 ≈ 峰值工作集」是对机器说的真话，对容器可能是假话。</p>
+<p><strong>4. 快崩是好事。</strong> <code>read_text</code> 在 0.13 s 内就 <code>MemoryError</code>，因为它在一次大分配上直接失败；而 <code>capture</code> 路径把失败挪到了线程里，于是从 0.13 s 变成了 300 s。</p>
+<h2>四、这几种写法是怎么混进自动化里的</h2>
+<p>它们都不是「错误写法」，每一行都在某个场景下是正确选择。问题是它们出现在<strong>文件大小未知</strong>的入口上。</p>
+<table>
+<thead>
+<tr>
+<th>出现的地方</th>
+<th>那句话</th>
+<th>代价（120 MB 输入）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>「帮我看下这个日志」</td>
+<td><code>Path(p).read_text()</code></td>
+<td>515 MB，300 MB 限额下 0.13 s 崩</td>
+</tr>
+<tr>
+<td>「统计一下多少行」</td>
+<td><code>len(fh.readlines())</code></td>
+<td>327 MB；分块 count 只要 20 MB 且快 4 倍</td>
+</tr>
+<tr>
+<td>「解析这个接口响应」</td>
+<td><code>json.load(fh)</code></td>
+<td>509 MB；同内容 JSONL 逐行只要 18 MB</td>
+</tr>
+<tr>
+<td>「跑一下这个命令看输出」</td>
+<td><code>subprocess.run(..., capture_output=True)</code></td>
+<td>234 MB（bytes）/ 515 MB（text）</td>
+</tr>
+<tr>
+<td>「把结果全读进来排序」</td>
+<td><code>f.read().splitlines()</code></td>
+<td>519 MB，且必须先有全量才能排序</td>
+</tr>
+</tbody>
+</table>
+<p>还有两条「看起来安全」的错觉：</p>
+<ul>
+<li><strong>编辑器能打开 500 MB，不代表脚本能读。</strong> VS Code / <code>less</code> 是映射或分页读，它们是流式的；<code>read_text()</code> 不是。</li>
+<li><strong>第二次读变快了，不代表省内存了。</strong> 第二次是文件进了系统缓存，省的是磁盘 I/O；进程的峰值工作集一分不少。</li>
+</ul>
+<h2>五、改成流式：同一份文件 16.6 MB、0.296 秒</h2>
+<p>需求是「找出 ERROR 行，看几条样本」。逐行读，边读边聚合：</p>
+<pre><code class="language-python">n = 0
+samples = []
+with open(path, encoding=&quot;utf-8&quot;, errors=&quot;replace&quot;) as fh:
+    for line in fh:
+        if &quot; ERROR &quot; in line:
+            n += 1
+            if len(samples) &lt; 5:
+                samples.append(line[:200])
+</code></pre>
+<p>实测：<strong>16.6 MB 峰值（基线 16.3 MB）、0.296 s、命中 351,500 条</strong>。同一件事用 <code>read_text()</code> 做，峰值 515 MB、0.29 s——<strong>时间一样，内存 31 倍</strong>。</p>
+<p>四条可抄的模板：</p>
+<pre><code class="language-python"># ① 只要行数/字节数：二进制分块，不解码（最快、最省）
+n = 0
+with open(path, &quot;rb&quot;) as fh:
+    while chunk := fh.read(1 &lt;&lt; 20):
+        n += chunk.count(b&quot;\n&quot;)
+
+# ② 只要部分行：逐行 + 早退
+with open(path, encoding=&quot;utf-8&quot;, errors=&quot;replace&quot;) as fh:
+    for line in fh:
+        if needle in line:
+            return line          # 不再读剩下的 119 MB
+
+# ③ 大 JSON：能改格式就改 JSONL，一条一行，逐行 json.loads
+#    不能改格式就用 json.JSONDecoder().raw_decode 增量解，别 json.load
+
+# ④ 子进程输出：不要 capture_output，落文件再流式读
+with open(out_path, &quot;wb&quot;) as out:
+    subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, check=False)
+# 需要尾部 N 行？读文件末尾，或让子进程自己 head/tail
+</code></pre>
+<p><code>errors="replace"</code> 不是可选装饰：流式扫描跑到一半撞上一个坏字节，<code>UnicodeDecodeError</code> 会把整次扫描废掉，而你本来只是来数 ERROR 的。</p>
+<h2>六、先算预算，再决定用哪种读法</h2>
+<p>峰值对文件大小是线性的，起点是解释器基线：</p>
+<pre><code>峰值 ≈ 18 MB + k × 文件大小(MB)
+
+k = 0     逐行 / 分块（流式）
+k ≈ 1.0   mmap（工作集，不计提交）
+k ≈ 1.7   capture_output（bytes）
+k ≈ 2.6   readlines / read_bytes().decode()
+k ≈ 4.1   read_text / capture_text（text=True）
+k ≈ 4.2   json.load
+</code></pre>
+<p>反过来算「这个限额最多能整读多大的文件」（<code>(限额 − 18) / 4.1</code>）：</p>
+<table>
+<thead>
+<tr>
+<th>容器限额</th>
+<th><code>read_text</code> 能整读的上限</th>
+<th>流式能读的上限</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>512 MB</td>
+<td>120 MB（刚好卡在 120 MB 这份文件上）</td>
+<td>磁盘有多大就能读多大</td>
+</tr>
+<tr>
+<td>1 GB</td>
+<td>255 MB</td>
+<td>同上</td>
+</tr>
+<tr>
+<td>2 GB</td>
+<td>514 MB</td>
+<td>同上</td>
+</tr>
+<tr>
+<td>8 GB</td>
+<td>2.0 GB</td>
+<td>同上</td>
+</tr>
+</tbody>
+</table>
+<p>这就是为什么「本机测试通过、线上容器 OOM」：开发机上 32 GB 内存，120 MB 文件的 515 MB 峰值连 2% 都没占到；同一个脚本进 512 MB 容器，峰值正好贴着天花板，多一条日志就崩。</p>
+<p><strong>入口闸门写一行就够</strong>：拿到文件先 <code>os.path.getsize()</code>，超过 <code>(可用内存 / 4)</code> 就拒绝整读，改流式或改分片。</p>
+<h2>七、上线检查清单</h2>
+<ol>
+<li>任何 <code>read_text()</code> / <code>readlines()</code> / <code>json.load()</code> / <code>capture_output=True</code>，都要能回答「这个文件最大多大」；答不出来就改成流式。</li>
+<li>统计行数用二进制分块 <code>count(b"\n")</code>，不要 <code>readlines()</code>——本机 0.08 s vs 0.34 s，内存 20 MB vs 327 MB。</li>
+<li>大 JSON 优先 JSONL；必须读单个大 JSON 时用增量解码，别 <code>json.load</code>。</li>
+<li>子进程输出落文件，不要 <code>capture_output</code>；确实要抓就设上限（<code>head</code>/<code>tail</code>/字节截断）。</li>
+<li>判断 OOM 别只看 <code>MemoryError</code>：<code>TypeError: object of type 'NoneType' has no len()</code> 和「命令卡到超时」都可能是它。</li>
+<li>容器里限的是提交量，<code>mmap</code> 的峰值工作集可以超过限额而照跑；别用峰值 RSS 反推「会不会被杀」。</li>
+<li>流式读取一律带 <code>errors="replace"</code>，避免单个坏字节废掉整次扫描。</li>
+<li>早退：命中就 <code>return</code>/<code>break</code>，别为了「顺手统计」再扫完全文。</li>
+<li>同一个任务要读两遍文件时，先想清楚能不能一遍聚合（本例：计数 + 5 条样本一遍拿到）。</li>
+<li>把 <code>bigfile_probe.py bench</code> 写进 CI 或上线前自检，量的是<strong>你自己的</strong>文件和你自己的容器限额，不是本文的数字。</li>
+</ol>
+<h2>八、边界声明</h2>
+<ul>
+<li>只测本机：Windows 11 10.0.28000 / CPython 3.11.15 / 64 位 / NTFS / 32 GB 内存。Linux 上 <code>getrusage(RUSAGE_SELF).ru_maxrss</code> 的口径与 Windows 工作集不同，绝对值不可直接比较；倍率关系（流式 ≈ 0，<code>read_text</code> ≈ 4）是 CPython 的对象布局决定的，跨平台可迁移，但<strong>要用你自己的文件重量一遍</strong>。</li>
+<li>峰值工作集是<strong>单次运行</strong>的读数，而且不完全可重复：<code>read_text</code> 在同一份 120 MB 文件上重复 6 次，读数成两簇——4 次在 <strong>515.3–515.4 MB</strong>，2 次在 <strong>540.4–540.6 MB</strong>（4.29× 与 4.50×）；<code>readlines</code> 在 327–349 MB 之间。原因不是代码，是 Windows 会在内存压力下把工作集里的页修剪/压缩掉，峰值工作集因此少算一截。所以：<strong>倍率的量级（0 / 1 / 1.7 / 2.6 / 4.1）稳定，绝对 MB 不承诺。</strong></li>
+<li>夹具是「多行、短行、含中文」的日志，这是最容易踩坑的形态，不代表所有文件。纯 ASCII 文件里 <code>read_text</code> 的边际成本约 2.0 MB/MB（30 MB 夹具实测 2.60× 总倍率），而同样含中文的日志是 4.14；<code>readlines</code> 更极端，20 字节/行 5.25×、200 字节/行 1.97×（同为 30 MB）。<strong>倍率是「文件形态 × 读法」的属性，不是读法自己的属性。</strong></li>
+<li>未测：pandas / polars 的 <code>read_csv</code>（它们有自己的块读与 dtype 推断开销）、32 位进程（地址空间 2 GB 的天花板比内存更早起作用）、<code>ijson</code> 等第三方增量 JSON 解析器。</li>
+<li>Job Object 的进程内存限额限的是私有提交量，不含文件映射页、不含共享 DLL；它和 Linux cgroup 的 <code>memory.max</code> 不是同一个度量，不要混着汇报。</li>
+</ul>
+<h2>九、复现</h2>
+<pre><code class="language-bash"># 生成夹具（89.5 字节/行、含中文的日志）
+python tools/mem/bigfile_probe.py gen   --out C:/tmp/big.log --mb 120
+# 九种读法逐个量，子进程隔离，输出峰值/倍率/耗时
+python tools/mem/bigfile_probe.py bench --file C:/tmp/big.log --json-out C:/tmp/bench.json
+# 单种读法（可被别的脚本调用，输出 JSON）
+python tools/mem/bigfile_probe.py one   --file C:/tmp/big.log --mode read_text
+# 在 Windows Job Object 限额下跑（300 MB）
+python tools/mem/bigfile_probe.py memcap --file C:/tmp/big.log --limit-mb 300 --modes read_text,iterate
+# 自检（4 MB 夹具，15 项断言）
+python tools/mem/bigfile_probe.py selftest
+</code></pre>
+<p>退出码：<code>0</code> 正常 / <code>2</code> 前置不满足（文件不存在、读法名不认识）/ <code>3</code> 自检失败。<strong>「没有输入」和「输入干净」必须能分开</strong>——<code>bench</code> 对不存在的文件返回 2，不是打印一张空表然后退出 0。</p>
+<p>一条方法论上的提醒：这个工具的第一版自检是<strong>错的</strong>，我把六种读法放在同一个进程里依次测，得到「流式读法也随文件变大」（19.9 MB → 37.8 MB），差点据此否掉整个结论。真相是 CPython 把释放的对象留在自己的 arena 里不还给操作系统，后一种读法继承了前一种的水位。<strong>每种读法必须在新进程里量一次</strong>——这也是为什么所有读数都是 <code>one</code> 子命令跑出来的，而 <code>bench</code> 只负责派发和汇总。</p>
+<p>内存不是「够不够」的问题，是「你打算为同一个字节付几份钱」的问题。字节 1 份、字符 1.57 份、拼接又 1.57 份——<code>read_text()</code> 的 4.29 倍，就是这么加出来的。</p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
