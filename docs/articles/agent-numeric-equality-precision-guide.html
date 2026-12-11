@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>同一笔账算出 250526.09000000008，其实一分不差：Agent 判「两个数相等」的六个层</title>
+    <meta name="description" content="2026-12-11 本机实测（Windows 11 10.0.28000 + CPython 3.11.15 + IEEE-754 双精度，数字全部原样输出，工具 tools/numeric/num_probe.py selftest 35/35）：同一句「这两个数一样吗」在六个层有六个答案。①表示层/对账：500 笔两位小数金额（种子 20261211）逐笔 float 相加得 250526.09000000008，按「分」求和再除 100 得 250526.09，`float_sum == cents/100` 是 False 而 round/int 转分后差额都是 0、abs 差 < 0.005 为 True——合计一分不差而 == 判不相等，差额 8e-9 元，Agent 每天会对同一笔正确的账报假错。②含税：逐行 round(a*1.1,2) 求和 275578.87999999983 vs 先合计再乘 1.1 得 275578.7，差 18 分（表示差）；Decimal+HALF_UP 逐行 275578.94 vs 汇总 275578.70，差 24 分（口径差）——两个数字日志里同形，修错方向：换 Decimal 留 24 分、改取整可能变 30 分。③金额：4.35*100 = 434.99999999999994，int() 得 434（少一分）、int(round()) 得 435、Decimal('4.35')*100 = 435.00，而 Decimal(4.35) 是 4.3499999999999996447286321199499070644378662109375；1.005*1000 = 1004.9999999999999；round(2.675,2)=2.67、round(0.125,2)=0.12、round(2.5)=2；逐行 round 与 HALF_UP 在 500 行里有 6 行差 1 分（1.2%）；f"{4.35*100:.2f}" 打印 435.00 而判等用的值仍是 434.999...——日志对、判据错。④NaN：nan==nan False、nan!=nan True，但 x=nan 时 x in [x] 为 True（CPython 走 is 身份比较）而 nan in [另一个 nan] 为 False；sorted([3.0,nan,1.0,2.0]) 排完原样不动、max 结果随 NaN 位置变（1.0 / nan）；json.dumps 默认输出裸 NaN（非标准 JSON）、allow_nan=False 才抛错、json.loads('NaN') 反而接受；inf-inf 与 0*inf 都是 nan，sum([1,nan,2])/3 = nan。⑤大整数：2^53+1 转 float 得 9007199254740992.0，int(float(...)) 少 1，float('9007199254740993') 同样被舍；float('1234567890123456789') = 1.2345678901234568e+18；json.loads 保持 int 且原样 dump 不变，风险在 pandas/parse_int=float 的类型推断。⑥字符串："1.0"==1.0 为 False，int(" 42 ")=42 但 int("42.0") 与 int("1,000") 抛 ValueError，float("１２３")（全角）被接受为 123.0、float("nan") 被接受为 NaN，NFC/NFD 两个肉眼相同的 'é' 长度 1 vs 2、== 为 False。⑦容差：isclose(1e20, 1e20+1e4) 为 True（默认 rel_tol=1e-9 吞掉 1 万），isclose(0.0,1e-12) 为 False（abs_tol 默认 0），「先取整再比」让 1.2349 与 1.2351 判等通过而真实差 0.0002 × 1e5 件 = 20 元。⑧给三档判据选型表（整数最小单位 / Decimal(str)+显式 quantize / isclose+显式双容差），核心规矩是返回差额而不是布尔、报告写「期望/实际/差额/口径」四格，加 10 条上线检查（金额入口即转分、禁 float==、禁 round 做会计取整、Decimal 只从字符串构造、isclose 必给 abs_tol、JSON allow_nan=False、ID 全程字符串、解析失败不兜底成 0 等）与 6 条边界声明（读数只属本机本次、金额分布是随机不是真实发票、未测 decimal 上下文/float128/float32/数据库 NUMERIC、口径差 24 分是算术事实不是 bug、种子写死）。">
+    <meta name="keywords" content="数值判等,浮点精度,float 比较,== 判等,0.1+0.2,浮点误差,累加误差,fsum,求和顺序,金额精度,整数分,以分为单位,Decimal,Decimal(str),round 半偶,银行家舍入,HALF_UP,ROUND_HALF_EVEN,四舍五入,取整,截断,int 截断,4.35*100,2.675,对账,发票合计,含税,逐行取整 vs 汇总取整,口径差,表示差,差额,容差,math.isclose,rel_tol,abs_tol,1e20,先取整再比,NaN,nan != nan,NaN in list,identity 比较,sorted NaN,max NaN,JSON NaN,allow_nan,非标准 JSON,Inf,inf-inf,雪花 ID,大整数,2^53,9007199254740992,float64,精度丢失,ID 字符串,json parse_int,字符串转数值,int("42.0"),全角数字,Unicode NFC NFD,规范化,等值语义,判据设计,假负数,假通过,Agent 工程,财务对账,自动化可靠性,Python 标准库,selftest,退出码,可复现,Windows,CPython 3.11">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-numeric-equality-precision-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>同一笔账算出 250526.09000000008，其实一分不差：Agent 判「两个数相等」的六个层</h1>
+<p>一个 Agent 对完账，报告写着「合计不符，差 8e-9」。</p>
+<p>财务看到的是：500 笔记录、合计 250526.09、一分不差。</p>
+<p>另一边，另一个 Agent 用同样的写法判「相等」，把一笔真差了 1 分钱的账判成了通过。</p>
+<p>两次都是「判两个数一样」，两次都错，错的方向相反。原因是同一句话里塞了两件事：<strong>这两个数一不一样</strong>，和<strong>这两笔钱一不一样</strong>。前者是浮点问题，后者是会计问题，它们的正确答案经常相反。</p>
+<p>下面每个读数都是 2026-12-11 在本机（Windows 11 <code>10.0.28000</code> / CPython 3.11.15 / 64 位 / IEEE-754 双精度）真实跑出来的，工具 <code>tools/numeric/num_probe.py</code> 可重跑复算，<code>selftest</code> <strong>35/35</strong> 通过。</p>
+<h2>一、六个层，一层一句话</h2>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>你问的问题</th>
+<th>谁在这层出错</th>
+<th>正确判据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>表示层</td>
+<td>0.1 存进去以后还是 0.1 吗</td>
+<td>float 是二进制分数</td>
+<td>金额用整数分或 <code>Decimal</code></td>
+</tr>
+<tr>
+<td>运算层</td>
+<td>加 1 万次还等不等于乘 1 万</td>
+<td>舍入误差随次数累积</td>
+<td><code>math.fsum</code> / 整数累加</td>
+</tr>
+<tr>
+<td>序列化层</td>
+<td>写进 JSON 再读出来还是同一个数</td>
+<td><code>NaN</code>/<code>Inf</code> 不是 JSON</td>
+<td><code>allow_nan=False</code></td>
+</tr>
+<tr>
+<td>数域层</td>
+<td>19 位 ID 还是那个 ID 吗</td>
+<td>过了 2^53 就丢位</td>
+<td>ID 走字符串</td>
+</tr>
+<tr>
+<td>文本层</td>
+<td><code>"42.0"</code> 是 42 吗</td>
+<td>解析规则不是相等规则</td>
+<td>显式解析 + 拒收</td>
+</tr>
+<tr>
+<td>判据层</td>
+<td>差多少才算「一样」</td>
+<td>容差把真差错吞掉</td>
+<td>报差额，不报布尔</td>
+</tr>
+</tbody>
+</table>
+<p>同一句「相等」，在这六层有六个不同的答案。下面逐层给读数。</p>
+<h2>二、对账：float 判「不相等」，而钱是对的</h2>
+<p>500 笔两位小数金额（种子 <code>20261211</code>，可复现）：</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>500 笔逐笔相加（float）</td>
+<td><code>250526.09000000008</code></td>
+</tr>
+<tr>
+<td>同一份数据按「分」求和再除 100</td>
+<td><code>250526.09</code></td>
+</tr>
+<tr>
+<td><code>float_sum == cents / 100</code></td>
+<td><strong><code>False</code></strong></td>
+</tr>
+<tr>
+<td><code>round(float_sum * 100) - 分</code></td>
+<td><code>0</code></td>
+</tr>
+<tr>
+<td><code>int(float_sum * 100) - 分</code></td>
+<td><code>0</code></td>
+</tr>
+<tr>
+<td><code>abs(float_sum - cents/100) &lt; 0.005</code></td>
+<td><code>True</code></td>
+</tr>
+</tbody>
+</table>
+<p>这张表的重点是第一行和第三行：<strong>合计一分不差，而 <code>==</code> 说它们不相等。</strong> 差额是 <code>8e-9</code> 元——八亿分之一块钱，产生它的唯一原因是 500 次加法各自舍入了一次。</p>
+<p>如果 Agent 的判据是 <code>if total != expected: 报错</code>，它每天都会在这笔账上报错，而每次报错都是假的。运维的习惯动作是把这个告警加进忽略列表——于是真出差的那天也没人看。</p>
+<p>如果改用「先转成分再比」，同一份数据是 <code>0</code> 差额、<code>True</code>。这不是"更宽松"，而是<strong>换了个能表达会计语义的数域</strong>：钱的最小单位是分，不是 2 的负 52 次方。</p>
+<h2>三、含税：18 分和 24 分是两件不同的事</h2>
+<p>同一批 500 笔，加 10% 税，两种顺序：</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>逐行 <code>round(a * 1.1, 2)</code> 再求和（float）</td>
+<td><code>275578.87999999983</code></td>
+</tr>
+<tr>
+<td>先合计再 <code>round(total * 1.1, 2)</code>（float）</td>
+<td><code>275578.7</code></td>
+</tr>
+<tr>
+<td>float 两者之差</td>
+<td><strong>18 分</strong></td>
+</tr>
+<tr>
+<td>逐行 <code>Decimal</code> + <code>HALF_UP</code> 求和</td>
+<td><code>275578.94</code></td>
+</tr>
+<tr>
+<td><code>Decimal</code> 先合计再乘 1.1</td>
+<td><code>275578.70</code></td>
+</tr>
+<tr>
+<td>Decimal 两者之差</td>
+<td><strong>24 分</strong></td>
+</tr>
+</tbody>
+</table>
+<p>18 分是假的，24 分是真的。</p>
+<ul>
+<li><strong>18 分</strong> 是表示差：<code>round()</code> 作用在 float 上，每一行都可能落错半个最小单位，500 行堆出十几分的噪声。</li>
+<li><strong>24 分</strong> 是口径差：即使算术完全精确，「逐行四舍五入再汇总」和「汇总后四舍五入」本来就不相等。这是税务/发票领域的经典问题，跟 float 无关，换成 <code>Decimal</code> 也还是 24 分。</li>
+</ul>
+<p>麻烦在于，<strong>这两个数字在日志里长得一模一样</strong>：都是「差 18 分」「差 24 分」的一行字。分不清表示差和口径差，就会做出错误修复——把 float 换成 Decimal，24 分会留下；把四舍五入改成向下取整，24 分可能变成 30 分。</p>
+<p>所以判据必须先把两件事拆开记账：</p>
+<pre><code>表示差 = 同一口径下，float 路径 vs 精确路径     → 应为 0，非 0 就是 bug
+口径差 = 逐行取整 vs 汇总取整，两条都精确计算   → 不为 0 是业务定义问题，不是 bug
+</code></pre>
+<h2>四、金额：<code>round()</code> 的四种坏法</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>4.35 * 100</code></td>
+<td><code>434.99999999999994</code></td>
+</tr>
+<tr>
+<td><code>int(4.35 * 100)</code></td>
+<td><strong><code>434</code></strong></td>
+</tr>
+<tr>
+<td><code>int(round(4.35 * 100))</code></td>
+<td><code>435</code></td>
+</tr>
+<tr>
+<td><code>Decimal('4.35') * 100</code></td>
+<td><code>435.00</code></td>
+</tr>
+<tr>
+<td><code>Decimal(4.35)</code>（从 float 构造）</td>
+<td><code>4.3499999999999996447286321199499070644378662109375</code></td>
+</tr>
+<tr>
+<td><code>Decimal('4.35')</code>（从字符串构造）</td>
+<td><code>4.35</code></td>
+</tr>
+<tr>
+<td><code>1.005 * 1000</code></td>
+<td><code>1004.9999999999999</code></td>
+</tr>
+<tr>
+<td><code>round(2.675, 2)</code></td>
+<td><strong><code>2.67</code></strong></td>
+</tr>
+<tr>
+<td><code>round(0.125, 2)</code></td>
+<td><code>0.12</code></td>
+</tr>
+<tr>
+<td><code>round(2.5)</code> / <code>round(3.5)</code></td>
+<td><code>2</code> / <code>4</code></td>
+</tr>
+<tr>
+<td><code>Decimal('2.665')</code> HALF_UP / HALF_EVEN</td>
+<td><code>2.67</code> / <code>2.66</code></td>
+</tr>
+<tr>
+<td><code>f"{4.35*100:.2f}"</code></td>
+<td><code>435.00</code></td>
+</tr>
+</tbody>
+</table>
+<p>四种坏法，四种不同的机制：</p>
+<ol>
+<li><strong>截断</strong>：<code>int(4.35 * 100) = 434</code>。少一分钱，没有任何异常，账面上就是少了一分。</li>
+<li><strong>二进制表示</strong>：<code>4.35</code> 存成 <code>4.3499999999999996447...</code>，所以 <code>×100</code> 得到 <code>434.999...</code>。</li>
+<li><strong>半偶舍入</strong>：<code>round(2.675, 2) = 2.67</code>，<code>round(0.125, 2) = 0.12</code>，<code>round(2.5) = 2</code>。CPython 的 <code>round()</code> 不是会计的四舍五入，是 IEEE-754 的 round-half-to-even，而且它作用在已经很脏的二进制值上——<code>2.675</code> 实际是 <code>2.67499999...</code>，所以连半偶都轮不到。</li>
+<li><strong>构造方式</strong>：<code>Decimal(4.35)</code> 把 float 的误差原样搬进 Decimal，只是换了个更长的外套。<code>Decimal("4.35")</code> 才是精确的。</li>
+</ol>
+<p>实测最后一击：对同样的 500 行逐行试算 10% 税，<code>round(a*1.1, 2)</code> 与 <code>Decimal</code> + <code>HALF_UP</code> 结果不一致的有 <strong>6 行 / 500 行</strong>。也就是说即使你不做汇总，光逐行取整就有 1.2% 的行会差 1 分——这 6 行如果逐行对账，会被判成 6 个「错误」。</p>
+<p>还有一处更隐蔽：<code>f"{4.35*100:.2f}"</code> 输出 <code>435.00</code>。格式化会自己舍入，所以<strong>打印出来是对的，而用来判等的那个值仍然是 434.999...</strong>。日志上看一切正常，判据上错一分——这类事故只能靠「断言落在数值上，不落在日志上」来防。</p>
+<h2>五、NaN：三种「相等」语义在同一行代码里打架</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nan == nan</code></td>
+<td><code>False</code></td>
+</tr>
+<tr>
+<td><code>nan != nan</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>x = nan; x in [x]</code>（同一对象）</td>
+<td><strong><code>True</code></strong></td>
+</tr>
+<tr>
+<td><code>nan in [另一个 nan]</code></td>
+<td><code>False</code></td>
+</tr>
+<tr>
+<td><code>1 &lt; nan</code> / <code>1 &gt; nan</code></td>
+<td><code>False</code> / <code>False</code></td>
+</tr>
+<tr>
+<td><code>sorted([3.0, nan, 1.0, 2.0])</code></td>
+<td><code>[3.0, nan, 1.0, 2.0]</code></td>
+</tr>
+<tr>
+<td><code>max([1.0, nan])</code> / <code>max([nan, 1.0])</code></td>
+<td><code>1.0</code> / <code>nan</code></td>
+</tr>
+<tr>
+<td><code>json.dumps({'v': nan})</code></td>
+<td><code>{"v": NaN}</code></td>
+</tr>
+<tr>
+<td><code>allow_nan=False</code> 时</td>
+<td><code>raises</code></td>
+</tr>
+<tr>
+<td><code>json.loads('NaN')</code></td>
+<td><code>nan</code></td>
+</tr>
+<tr>
+<td><code>inf - inf</code> / <code>0 * inf</code></td>
+<td><code>nan</code> / <code>nan</code></td>
+</tr>
+<tr>
+<td><code>sum([1.0, nan, 2.0]) / 3</code></td>
+<td><code>nan</code></td>
+</tr>
+</tbody>
+</table>
+<p>这里有三种「相等」同时生效：</p>
+<ul>
+<li><strong>值相等</strong>（<code>==</code>）：NaN 不等于任何东西，包括自己。</li>
+<li><strong>身份相等</strong>（<code>in</code>、<code>dict</code> 键、<code>list.index</code> 的部分路径）：CPython 先比 <code>is</code>，同一个 NaN 对象因此被判「在里面」。所以 <code>nan in [nan]</code> 是 <code>True</code>，而换成另一个 NaN 对象就是 <code>False</code>。<strong>判等结果取决于 NaN 是从哪里来的</strong>，这是最难在代码评审里看出来的东西。</li>
+<li><strong>序相等</strong>：<code>&lt;</code> 对 NaN 恒为 <code>False</code>，于是排序把 NaN 留在原地——<code>[3.0, nan, 1.0, 2.0]</code> 排完还是原样，没有任何报错。<code>max()</code> 的结果取决于 NaN 在参数里的位置。</li>
+</ul>
+<p>序列化层再插一刀：<code>json.dumps</code> 默认把 NaN 写成裸 <code>NaN</code>，这不是合法 JSON，但 Python 自己读得回来（<code>json.loads("NaN")</code> 给 <code>nan</code>）。所以「Python 之间能传」不等于「别的语言能读」——把一个 NaN 写进 JSONL 数据集，Python 侧一切正常，下游 Go/JS 解析器会在那一行炸掉，而你的校验脚本给的是绿灯。</p>
+<h2>六、19 位 ID：判等之前先判「还在不在同一个数域」</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>2**53</code></td>
+<td><code>9007199254740992</code></td>
+</tr>
+<tr>
+<td><code>2**53 + 1</code>（int）</td>
+<td><code>9007199254740993</code></td>
+</tr>
+<tr>
+<td><code>float(2**53 + 1)</code></td>
+<td><code>9007199254740992.0</code></td>
+</tr>
+<tr>
+<td><code>int(float(2**53 + 1))</code></td>
+<td><code>9007199254740992</code></td>
+</tr>
+<tr>
+<td><code>2**53 + 1 == float(2**53 + 1)</code></td>
+<td><strong><code>False</code></strong></td>
+</tr>
+<tr>
+<td><code>float('9007199254740993')</code></td>
+<td><code>9007199254740992.0</code></td>
+</tr>
+<tr>
+<td><code>float('1234567890123456789')</code></td>
+<td><code>1.2345678901234568e+18</code></td>
+</tr>
+<tr>
+<td><code>json.loads</code> 后 id 的类型</td>
+<td><code>int</code></td>
+</tr>
+<tr>
+<td>原样 <code>json.dumps</code> 回去</td>
+<td><code>{"id": 1234567890123456789}</code></td>
+</tr>
+<tr>
+<td><code>round(2.5e15 + 0.4)</code></td>
+<td><code>2500000000000000</code></td>
+</tr>
+</tbody>
+</table>
+<p>2^53 是双精度能精确表示连续整数的上界。越过它，<code>+1</code> 直接被吃掉：<code>float(9007199254740993)</code> 得到 <code>9007199254740992.0</code>，再转回来也是 <code>...992</code>。这不是误差累积，是<strong>一次转换就永久丢了那个数</strong>。</p>
+<p>现实里的订单号、雪花 ID、支付流水号普遍是 18–19 位。它们一旦经过一次 <code>float()</code>、一次 <code>pandas</code> 的数值列、一次 JS 的 <code>Number</code>，就再也不是原来那个 ID 了——而且不会报错。之后所有基于 ID 的判等、去重、join 都作用在一个错的键上：两个不同订单可能被合并成一个，也可能查不到自己。</p>
+<p>有意思的是 Python 的 JSON 是安全的：<code>json.loads</code> 把大整数解析成 <code>int</code>（不是 float），原样 dump 回去也一模一样。真正的风险点在<strong>类型推断</strong>——<code>pandas.read_json</code> 碰到长度不一的整数列会给你 <code>float64</code>，<code>json.loads(..., parse_int=float)</code> 这种写法更直接。判等的前置条件因此不是「值对不对」，而是「两边是不是还在同一个数域」。ID 的正确做法只有一个：<strong>从入口到出口全程字符串，需要比较时比字符串。</strong></p>
+<h2>七、字符串：能解析不等于相等</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"1.0" == 1.0</code></td>
+<td><code>False</code></td>
+</tr>
+<tr>
+<td><code>int(" 42 ")</code></td>
+<td><code>42</code></td>
+</tr>
+<tr>
+<td><code>int("42.0")</code></td>
+<td><code>ValueError: invalid literal for int() with base 10: '42.0'</code></td>
+</tr>
+<tr>
+<td><code>int("1,000")</code></td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>float("１２３")</code>（全角）</td>
+<td><code>123.0</code></td>
+</tr>
+<tr>
+<td><code>float("1e3")</code></td>
+<td><code>1000.0</code></td>
+</tr>
+<tr>
+<td><code>float("nan")</code> 再 <code>isnan</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>int("0x10")</code></td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>"0.1" + "0.2"</code>（字符串相加）</td>
+<td><code>0.10.2</code></td>
+</tr>
+<tr>
+<td>NFC <code>'é'</code> == NFD <code>'é'</code></td>
+<td><code>False</code>（长度 1 / 2）</td>
+</tr>
+<tr>
+<td><code>float("  3.0\n")</code></td>
+<td><code>3.0</code></td>
+</tr>
+</tbody>
+</table>
+<p>这张表最该记住的是两行不显眼的：<code>float("１２３")</code> 返回 <code>123.0</code>（全角数字被接受），<code>float("nan")</code> 返回 <code>nan</code>（字符串里写"nan"就是 NaN）。也就是说<strong>同一个解析函数会让全角数字和 NaN 都安静通过</strong>——前者是格式异常，后者是缺失值，都不该被当成正常数值参与判等。</p>
+<p><code>int("42.0")</code> 抛错而 <code>float("42.0")</code> 成功，说明「解析」和「判等」不是同一个操作：上游给的是 <code>"42.0"</code>，下游要的是整数 42，中间这一步必须显式写出来（先 <code>float</code> 再 <code>Decimal</code> 再 <code>int</code>，或者干脆 <code>Decimal("42.0") == 42</code>），不能指望隐式转换。</p>
+<p>NFC/NFD 是另一个方向的等值：肉眼完全相同的两个字符串，<code>==</code> 是 <code>False</code>。金额字段一般碰不到，但<strong>币种、单位、供应商名称</strong>会碰到——从 macOS 来的数据和从 Windows 来的数据一旦混进同一张表，<code>"Café" != "Café"</code>，去重会变成加倍。</p>
+<h2>八、容差：<code>isclose</code> 默认的 <code>rel_tol</code> 能吞掉 1 万块</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>读数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0.1 + 0.2 == 0.3</code></td>
+<td><code>False</code></td>
+</tr>
+<tr>
+<td><code>0.1 + 0.2 - 0.3</code></td>
+<td><code>5.551115123125783e-17</code></td>
+</tr>
+<tr>
+<td><code>math.isclose(0.1+0.2, 0.3)</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>isclose(0.1+0.2, 0.3, rel_tol=1e-9)</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>isclose(1e20, 1e20 + 1e4)</code></td>
+<td><strong><code>True</code></strong></td>
+</tr>
+<tr>
+<td><code>isclose(0.0, 1e-12)</code></td>
+<td><code>False</code></td>
+</tr>
+<tr>
+<td><code>isclose(0.0, 1e-12, abs_tol=1e-9)</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>round(1.2349, 3) == round(1.2351, 3)</code></td>
+<td><code>1.235 / 1.235 → True</code></td>
+</tr>
+<tr>
+<td>上一条两个数真实差 × 1e5 件</td>
+<td><strong>20.0 元</strong></td>
+</tr>
+</tbody>
+</table>
+<p>两个陷阱方向相反：</p>
+<ul>
+<li><code>isclose</code> 默认 <code>rel_tol=1e-9</code>，1e20 量级下 1 万的绝对差落在相对容差里，判「相等」。用于股价总市值这类大数时，一次判等能藏掉一辆车。</li>
+<li><code>abs_tol</code> 默认是 <code>0.0</code>，于是 <code>isclose(0, 1e-12)</code> 是 <code>False</code>——「接近零」的判据在零附近最脆弱，恰好是最需要它的地方。</li>
+</ul>
+<p>「先取整再比」是第三种坏法，而且最受欢迎，因为看起来最像会计：<code>1.2349</code> 和 <code>1.2351</code> 取到 3 位后都是 <code>1.235</code>，判等通过。但它们的真实差是 <code>0.0002</code>，乘 10 万件就是 <strong>20 元</strong>。判据本身没有错——如果业务定义就是「单价保留三位以内视为同价」，那它是对的；错的是<strong>没人把这个定义写下来</strong>，于是它悄悄变成了「所有差别都消失」。</p>
+<h2>九、判据怎么选：三档，各自写死语义</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>判据</th>
+<th>必须同时报的数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>金额、库存、积分</td>
+<td>转整数最小单位（分/件）后 <code>==</code></td>
+<td>两边整数、差额（分）</td>
+</tr>
+<tr>
+<td>需要保留小数的比率/单价</td>
+<td><code>Decimal(str(x))</code> + 显式 <code>quantize</code> 与舍入模式</td>
+<td>舍入模式、量化位数、差额</td>
+</tr>
+<tr>
+<td>物理量、统计量</td>
+<td><code>math.isclose(a, b, rel_tol=..., abs_tol=...)</code></td>
+<td>两个容差的实际值、绝对差、相对差</td>
+</tr>
+<tr>
+<td>从不判「相等」，只判「够不够近」</td>
+<td><code>abs(a-b) &lt;= tol</code>，<code>tol</code> 由业务给</td>
+<td><code>tol</code> 的来源（谁能改它）</td>
+</tr>
+</tbody>
+</table>
+<p>四种都要遵守同一条规矩：<strong>返回差额，不返回布尔。</strong> 布尔值只能告诉你「过/不过」，差额才能告诉你「差 8e-9 元」还是「差 1 分」还是「差 200 元」——这三种情况的处置完全不同，而 <code>False</code> 把它们压成了同一个信号。</p>
+<p>工程上的写法：</p>
+<pre><code class="language-python"># 差：金额一律整数分
+diff_cents = sum(int(Decimal(str(x)) * 100) for x in lines) - declared_cents
+ok = diff_cents == 0
+
+# 日志写差额和口径，不写 pass/fail
+record({&quot;check&quot;: &quot;invoice_total&quot;, &quot;expected_cents&quot;: declared_cents,
+        &quot;actual_cents&quot;: actual_cents, &quot;diff_cents&quot;: diff_cents,
+        &quot;rounding&quot;: &quot;per_line_half_up&quot;, &quot;scope&quot;: &quot;lines_vs_total&quot;})
+</code></pre>
+<p>第二行的 <code>rounding</code> 和 <code>scope</code> 不是装饰：没有它们，事后无法区分「表示差」和「口径差」，也就无法判断这 24 分该谁修。</p>
+<h2>十、十条上线检查</h2>
+<ol>
+<li><strong>金额字段从入口就转整数分</strong>（或 <code>Decimal</code>），不要先 float 再转。转换点越晚，脏数据越多。</li>
+<li><strong>禁止 <code>float ==</code></strong>，也禁止 <code>float !=</code>。代码评审里把这两条当硬错误。</li>
+<li><strong>禁止用 <code>round()</code> 做会计取整</strong>。要用就显式写 <code>Decimal(...).quantize(..., rounding=ROUND_HALF_UP)</code>，并在日志里记舍入模式。</li>
+<li><strong><code>Decimal</code> 只从字符串或整数构造</strong>。<code>Decimal(0.1)</code> 是把误差搬了个家。</li>
+<li><strong>判等函数必须返回差额</strong>（含单位），调用方自己决定阈值。</li>
+<li><strong><code>isclose</code> 必须显式给 <code>abs_tol</code></strong>，并且对量级大的数单独算相对差，别让默认 <code>rel_tol</code> 替你做决定。</li>
+<li><strong>JSON 序列化用 <code>allow_nan=False</code></strong>，让 NaN 在写出前就炸，而不是在下游解析器里炸。</li>
+<li><strong>ID 全程字符串</strong>；任何进入数值列（尤其 <code>float64</code>）的 ID 都当数据损坏处理。</li>
+<li><strong>字符串解析失败要报错，不要兜底成 0</strong>。<code>float("nan")</code> 和 <code>float("１２３")</code> 都成功，兜底只会让格式问题变成数值问题。</li>
+<li><strong>对账报告写三格：期望、实际、差额</strong>，加一格口径（逐行/汇总、舍入模式）。只写「通过」的报告，在出事那天等于没有。</li>
+</ol>
+<h2>附：工具与复算</h2>
+<pre><code>tools/numeric/num_probe.py            数值判等探针（7 张表 / selftest 35/35 / 零依赖）
+
+python tools/numeric/num_probe.py all          # 七张表一次打完
+python tools/numeric/num_probe.py reconcile    # 对账：合计、含税、分摊
+python tools/numeric/num_probe.py money        # 金额与四舍五入
+python tools/numeric/num_probe.py nan          # NaN/Inf 的比较与序列化
+python tools/numeric/num_probe.py ids          # 大整数与 float
+python tools/numeric/num_probe.py text         # 字符串 → 数值
+python tools/numeric/num_probe.py close        # 容差判等
+python tools/numeric/num_probe.py selftest     # 35 项断言，35/35 通过
+</code></pre>
+<p><code>selftest</code> 不证明「这个工具对」，它证明<strong>这台机器上的浮点行为与文章里的读数一致</strong>。换平台、换 Python 大版本、换解释器（PyPy、或开了 fast-math 的编译器）之后重跑一遍，读数不同就是环境不同，结论不能直接搬。</p>
+<p><strong>边界声明</strong>（读了才能用这些数字做决定）：</p>
+<ul>
+<li>读数只属于本机本次：CPython 3.11.15 / Windows 11 / x86-64 双精度。IEEE-754 的算术是确定的，但 <code>round()</code> 的实现、<code>repr</code> 的最短表示、<code>random.uniform</code> 的取数路径都属于实现细节。</li>
+<li>500 行金额的分布是 <code>random.uniform(0.01, 999.99)</code> 再 <code>round(...,2)</code>，不是真实发票分布；差额的量级会随笔数和量级变，比例（表示差 ≈ 0、口径差随行数线性增长）才是可迁移的部分。</li>
+<li>没有测 <code>decimal</code> 的上下文精度、<code>float128</code>、NumPy 的 <code>float32</code>/<code>float64</code> 差异，也没有测数据库的 <code>NUMERIC</code> 舍入——这些各自是一层。</li>
+<li><code>isclose(1e20, 1e20+1e4)</code> 的例子依赖默认 <code>rel_tol=1e-9</code>；改了默认值结论就变。</li>
+<li>逐行加税 vs 汇总加税差 24 分是<strong>算术事实</strong>（口径不同），不是 bug，也不是本工具判定的缺陷——工具只报读数，定性要靠业务定义。</li>
+<li>本工具不联网、不读文件、不写文件；<code>reconcile</code> 的随机种子写死在源码里，改种子读数就变。</li>
+</ul>
+<p>一句话：<strong>「相等」不是一个值，是一个口径。</strong> 在 Agent 里，这个口径必须由写判据的人显式声明，否则它会默认成「浮点二进制恰好一致」——那既不是钱的意思，也不是任何业务的意思。</p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
