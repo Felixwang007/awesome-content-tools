@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>写了 7 个字节，磁盘上是 0 字节，os.path.exists() 还说 True：Agent 拿标题当文件名「九道边界」实测</title>
+    <meta name="description" content="2026-12-14 本机实测（Windows 11 10.0.28000 + CPython 3.11.15 + NTFS LongPathsEnabled=1，对照 WSL2 ext4 与 /mnt/c drvfs，工具 tools/pathlim/path_probe.py selftest 23/23）：①把标题当文件名 write() 返回 7 字节、os.path.exists() 为 True，而目录里只有 'Episode 3'、磁盘上那个文件 0 字节——后半截变成了 NTFS 隐藏数据流（ADS），四个读数三个说「成了」；②冒号是唯一有四种结局的字符：'Episode 3: Undertow.txt'→截断+ADS（基文件 0 字节）、'log.txt:secret'→只藏流、'C:报告.txt'→丢前缀变'报告.txt'、'd:temp.txt'→写到 D:\temp.txt 换了盘，而全角「：」是普通字符；ADS 不随 copy2 复制、删基文件即消失；ext4 上 'a:b.txt' 是合法独立文件，WSL 走 /mnt/c 却同样变 ADS（清单 12 vs 13）；③「255」不是一个数：NTFS 数 255 个 UTF-16 单位（中文×251=757 字节仍 OK），ext4 数 255 字节（中文只能 83 个，84 就 ENAMETOOLONG）——同一名字差 3 倍；而校验器 len(name)<=255 对 😀×130 放行（len=130）磁盘却 errno 22（UTF-16 260 单位），三把尺三个数；④名字『看起来一样』不等于同一个文件：连写 报告终稿.txt/.TXT/.txt./.txt␠ 只有 1 个文件（尾部点、尾部空格、大小写全被吃掉，无声覆盖），'a.'/'a '/'a...' 都坍缩成 'a'，'...' 报 PermissionError 13，ext4 上 'a.' 与 'a' 是两个文件；⑤真正非法的只有 <>\"|?* 六个（errno 22），控制字符 \x01/\x1f/\x7f 反而允许，CON.txt 等带扩展名是普通文件；⑥NFC/NFD 两个肉眼相同的 café.md 在 NTFS 与 ext4 上都并存 2 条（都不归一化）；⑦同一 2797 字符深路径六工具三种判决：Python/Node/cmd/zip/tar/rmtree 全通、git add 默认 rc=128 而 core.longpaths=true rc=0、subprocess(cwd=) 直接 WinError 267、rmtree 加 \\?\ 前缀反报 FileNotFoundError 3；⑧拼接与逃逸是两件事：ntpath.join 把 '/etc/passwd' 变成 '\\etc\\passwd'（盘根相对）、绝对路径丢基目录，pathlib 对 '../../etc/passwd' 的 escaped 判据返回 False 而实际逃到 /etc/passwd，实测 root/a/b 里写 ../../escaped.txt 落到 root/（landed_outside=True），给出 realpath+commonpath 判据（四例实测）；⑨九条落地规矩（禁 ASCII 冒号、按 UTF-8 字节 ≤251 预算、写完回读 listdir 逐字节比对+核对 getsize 等于 write 返回值、归属用 realpath+commonpath、各工具链各测一次等）与五条边界声明（只测 NTFS/ext4/drvfs、路径长度依赖注册表开关、裸设备名本次是 errno 22 拒绝而非写进控制台、未测 macOS APFS/SMB/FAT32、数字只属本机本次）。">
+    <meta name="keywords" content="文件名,路径边界,标题当文件名,文件名清洗,sanitize filename,非法字符,冒号,NTFS ADS,Alternate Data Stream,隐藏数据流,数据流,基文件 0 字节,write 返回字节数,os.path.exists 假成功,listdir 回读,路径遍历,path traversal,目录穿越,realpath,commonpath,pathlib escaped,PurePosixPath,PureWindowsPath,os.path.join,ntpath,盘根相对,UNC,长路径,MAX_PATH,260,LongPathsEnabled,注册表,git core.longpaths,git add rc=128,WinError 267,NotADirectoryError,subprocess cwd,rmtree,zipfile,tarfile,NAME_MAX,255 字节,255 字符,UTF-16 单位,代理对,emoji 文件名,len vs bytes,字节预算,尾部点,尾部空格,大小写不敏感,无声覆盖,NFC,NFD,Unicode 归一化,大小写敏感,ext4,drvfs,WSL,/mnt/c,FILE_FLAG_POSIX_SEMANTICS,设备名,CON,NUL,COM1,控制字符,文件名编码,跨平台文件名,Agent 落盘,产物命名,安全写文件,原子写,失败判据,假成功,退出码,可复现,selftest,Windows,Linux,Python 标准库">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-filename-path-boundary-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>写了 7 个字节，磁盘上是 0 字节，<code>os.path.exists()</code> 还说 True：Agent 拿标题当文件名的九道边界</h1>
+<p>一个 Agent 把文章落盘，用标题当文件名：<code>Episode 3: Undertow.txt</code>。</p>
+<p><code>write()</code> 返回 <strong>7</strong>（写了 7 个字节）。<code>os.path.exists(路径)</code> 返回 <strong>True</strong>。日志里一切正常。</p>
+<p>而磁盘上的那个文件是 <strong>0 字节</strong>，目录里的名字是 <code>Episode 3</code>——后半截 <code>Undertow.txt</code> 不在文件名里，它变成了这个文件的一个<strong>未被列出的数据流</strong>（NTFS Alternate Data Stream）。四个读数，三个说"成了"。</p>
+<p>这就是"拿用户给的名字当文件名"这件事的真相：<strong>能不能写</strong>、<strong>写了几个字节</strong>、<strong>目录里叫什么</strong>、<strong>别的工具能不能找回来</strong>，是四件不同的事，它们经常给出互相矛盾的答案。下面是 2026-12-14 在本机真实跑出来的读数，工具 <code>tools/pathlim/path_probe.py</code> 可重跑复算，<code>selftest</code> <strong>23/23</strong> 通过。</p>
+<p>环境：Windows 11 <code>10.0.28000</code>，CPython 3.11.15，NTFS（<code>HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled = 0x1</code>）；对照环境为 WSL2 里的 Ubuntu（<code>ext4</code>，python 3.14.4）与同一台机器的 <code>/mnt/c</code>（<code>drvfs</code> 挂载的同一块 NTFS）。</p>
+<h2>一、成没成：四个读数给的答案不一样</h2>
+<table>
+<thead>
+<tr>
+<th>读数</th>
+<th>值</th>
+<th>它说明了什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>open(...).write("PAYLOAD")</code> 返回值</td>
+<td><code>7</code></td>
+<td>字节进了某个地方</td>
+</tr>
+<tr>
+<td><code>os.path.exists(path)</code></td>
+<td><strong><code>True</code></strong></td>
+<td>这个名字"能解析到东西"</td>
+</tr>
+<tr>
+<td><code>os.path.getsize(同名基文件)</code></td>
+<td><strong><code>0</code></strong></td>
+<td>磁盘上的文件是空的</td>
+</tr>
+<tr>
+<td><code>name in os.listdir(dir)</code></td>
+<td><strong><code>False</code></strong></td>
+<td>目录里没有这个名字</td>
+</tr>
+</tbody>
+</table>
+<p><code>os.path.exists</code> 之所以是 True，是因为 Windows 把 <code>Episode 3: Undertow.txt</code> 解析成"文件 <code>Episode 3</code> 的 <code>Undertow.txt</code> 流"，基文件存在，于是"存在"。于是<strong>最容易写的那条判据（exists）恰恰是这里最不可信的那条</strong>。</p>
+<p>最小可用判据只有一条：<strong>写完回到目录里，用 <code>os.listdir</code> 数一遍，名字必须逐字节相等</strong>。不是 <code>exists</code>，不是不抛异常。</p>
+<h2>二、冒号：唯一一个"三种错误结局"都有的字符</h2>
+<p>同一段代码（<code>open(os.path.join(目标目录, name), "w")</code>），只改 <code>name</code>：</p>
+<table>
+<thead>
+<tr>
+<th>名字</th>
+<th>结果</th>
+<th>目录里实际出现的</th>
+<th>文件去哪了</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Episode 3: Undertow.txt</code></td>
+<td>写成功 7 字节</td>
+<td><code>Episode 3</code></td>
+<td>名字被截断，后半截成 ADS，<strong>基文件 0 字节</strong></td>
+</tr>
+<tr>
+<td><code>log.txt:secret</code></td>
+<td>写成功</td>
+<td>只有 <code>log.txt</code></td>
+<td><code>secret</code> 是隐藏流（6 字节），清单不可见</td>
+</tr>
+<tr>
+<td><code>C:报告.txt</code></td>
+<td>写成功</td>
+<td><code>报告.txt</code></td>
+<td>前缀 <code>C:</code> 被吃掉，名字变了</td>
+</tr>
+<tr>
+<td><code>d:temp.txt</code></td>
+<td>写成功</td>
+<td>什么都没有</td>
+<td><strong>落到 <code>D:\temp.txt</code></strong>（7 字节）——换了一个盘</td>
+</tr>
+<tr>
+<td><code>第3集：暗流.txt</code>（全角冒号）</td>
+<td>写成功</td>
+<td><code>第3集：暗流.txt</code></td>
+<td>正常，全角冒号是普通字符</td>
+</tr>
+</tbody>
+</table>
+<p>同一个字符，四种归宿：<strong>截断 + 藏流 / 只藏流 / 丢前缀 / 跨盘写</strong>。前三种都能用"回读 listdir"抓到；第四种连目录都不在同一个盘上，只有对比"目标目录清单"与"实际写入路径"才能发现。</p>
+<p>ADS 的另外两个读数也值得记：</p>
+<ul>
+<li>隐藏流<strong>不随复制走</strong>：<code>shutil.copy2</code> 只带走基文件（<code>ads_survives_copy = False</code>）；</li>
+<li>删基文件时流一起消失（<code>ads_after_delete_base = False</code>）。</li>
+</ul>
+<p>也就是说：拿冒号名当文件名，读回来的是 0 字节文件，复制备份后连那 7 个字节也没了，而<strong>每一步都没报错</strong>。</p>
+<p>同一件事在 Linux 上是另一个世界：<code>ext4</code> 上 <code>a:b.txt</code> 是<strong>合法的独立文件名</strong>（实测 13 个条目里含 <code>a:b.txt</code>）。于是"在 Linux 上开发、在 Windows 上跑"的 Agent，会在换了机器以后开始静默丢数据——而且只在带冒号的名字上丢。</p>
+<p>顺带一个更隐蔽的：从 WSL 走 <code>/mnt/c</code> 在<strong>同一块 NTFS</strong> 上写 <code>a:b.txt</code>，<code>ok=True</code>，而清单里没有它（12 条 vs ext4 的 13 条）——它同样变成了 ADS。<strong>同一个目录，两个入口，两套命名规则。</strong></p>
+<h2>三、"255"不是一个数</h2>
+<p>所有"文件名最长 255"的说法都对，也都错——看你在哪一层问。</p>
+<table>
+<thead>
+<tr>
+<th>语料</th>
+<th>Windows（NTFS，255 个 UTF-16 单位）</th>
+<th>Linux（ext4，255 <strong>字节</strong>）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ASCII ×251 + <code>.txt</code></td>
+<td><strong>255 单位，OK</strong></td>
+<td><strong>255 字节，OK</strong></td>
+</tr>
+<tr>
+<td>ASCII ×252</td>
+<td>256 单位 → <code>errno 22</code></td>
+<td>256 字节 → <code>errno 36 ENAMETOOLONG</code></td>
+</tr>
+<tr>
+<td>中文 ×251 + <code>.txt</code></td>
+<td><strong>255 单位 / 757 字节，OK</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>中文 ×83 + <code>.txt</code></td>
+<td>—</td>
+<td><strong>253 字节，OK</strong></td>
+</tr>
+<tr>
+<td>中文 ×84</td>
+<td>—</td>
+<td>256 字节 → 失败</td>
+</tr>
+<tr>
+<td>emoji ×125 + <code>.txt</code></td>
+<td>254 单位，OK</td>
+<td>—</td>
+</tr>
+<tr>
+<td>emoji ×62 + <code>.txt</code></td>
+<td>—</td>
+<td>252 字节，OK</td>
+</tr>
+<tr>
+<td>emoji ×63</td>
+<td>—</td>
+<td>256 字节 → 失败</td>
+</tr>
+</tbody>
+</table>
+<p><strong>同一个名字，在 Windows 上能建、在 Linux 上建不了，差 3 倍。</strong> 251 个汉字在 NTFS 上是合法的（757 字节），在 ext4 上要 83 个就到顶了。</p>
+<p>更糟的是"长度校验"这件事本身：</p>
+<table>
+<thead>
+<tr>
+<th>名字</th>
+<th>Python <code>len(name)</code></th>
+<th>UTF-16 单位</th>
+<th>写盘</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>😀</code> ×126</td>
+<td>126</td>
+<td>252</td>
+<td><strong>成功</strong></td>
+</tr>
+<tr>
+<td><code>😀</code> ×130</td>
+<td><strong>130</strong></td>
+<td><strong>260</strong></td>
+<td><strong>失败 <code>errno 22</code></strong></td>
+</tr>
+</tbody>
+</table>
+<p><code>if len(name) &lt;= 255: ok</code> 这条校验，在 <strong>130</strong> 个字符时就放行了，而磁盘拒绝了它。因为 Python 数的是码点，NTFS 数的是 UTF-16 单位（一个 emoji 算 2 个），Linux 数的是字节（一个 emoji 算 4 个）。<strong>三把尺，三个数，而校验器只需要写错其中一把。</strong></p>
+<p>跨平台唯一安全的做法：<strong>按 UTF-8 字节数算预算，名字 + 扩展名 ≤ 251 字节</strong>（给不同文件系统的差异留余量），换算成中文约 <strong>≤83 字</strong>。</p>
+<h2>四、名字"看起来一样"不等于"是同一个文件"</h2>
+<p>拿一个典型的 Agent 场景：同一篇文章被重试两次，标题里带了大小写差异和尾部空格。</p>
+<p>实测连写四个名字：</p>
+<pre><code>报告终稿.txt
+报告终稿.TXT
+报告终稿.txt.
+报告终稿.txt␠      （尾部一个空格）
+</code></pre>
+<p>结果：目录里<strong>只有 1 个文件</strong>，四次 <code>getsize</code> 全部相等。尾部点、尾部空格、大小写，全部被 NTFS 吃掉。上一篇文章的一条更正因此<strong>无声覆盖</strong>了原稿，而两次写都是"成功"。</p>
+<p>单独测：</p>
+<table>
+<thead>
+<tr>
+<th>名字</th>
+<th>目录里实际出现</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a.</code></td>
+<td><code>a</code></td>
+</tr>
+<tr>
+<td><code>a</code></td>
+<td><code>a</code></td>
+</tr>
+<tr>
+<td><code>a...</code></td>
+<td><code>a</code></td>
+</tr>
+<tr>
+<td><code>a..b</code></td>
+<td><code>a..b</code>（中间的点点保留）</td>
+</tr>
+<tr>
+<td><code>...</code></td>
+<td><strong><code>PermissionError errno 13</code></strong></td>
+</tr>
+</tbody>
+</table>
+<p>对照组 <code>ext4</code>：<code>a.</code> 与 <code>a</code> 是<strong>两个不同的文件</strong>（清单 13 条里两个都在），<code>Report.md</code> 与 <code>report.MD</code> 也各自存在。</p>
+<p>所以"同一篇文章"在 Windows 上可能是一次覆盖，在 Linux 上是两份副本——<strong>取决于哪天跑，而不是取决于代码</strong>。</p>
+<h2>五、非法字符：真正非法的只有六个</h2>
+<p>Windows 上实测（每一项都是单独一次 <code>open</code>）：</p>
+<table>
+<thead>
+<tr>
+<th>名字里的字符</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>&lt;</code> <code>&gt;</code> <code>"</code> <code>\|</code> <code>?</code> <code>*</code></td>
+<td><code>OSError errno 22 EINVAL</code>（写不进去）</td>
+</tr>
+<tr>
+<td><code>\x01</code> <code>\x1f</code> <code>\x7f</code></td>
+<td><strong>允许</strong>，能建出乱码名字</td>
+</tr>
+<tr>
+<td><code>CON.txt</code> <code>PRN.txt</code> <code>AUX.txt</code> <code>NUL.txt</code> <code>COM1.txt</code> <code>LPT1.txt</code> <code>COM0.txt</code> <code>CLOCK$.txt</code></td>
+<td>普通文件，正常读写</td>
+</tr>
+<tr>
+<td>裸 <code>CON</code> / <code>NUL</code> / <code>AUX</code>（无扩展名，强制 <code>\\?\</code> 前缀）</td>
+<td><code>OSError errno 22</code>（本机无法建出这个名字）</td>
+</tr>
+<tr>
+<td><code>ext4</code> 上全部以上字符</td>
+<td><strong>全部合法</strong>（<code>what?.txt</code>、<code>a*b.txt</code>、<code>a"b.txt</code>、<code>CON.txt</code> 都建成了普通文件）</td>
+</tr>
+</tbody>
+</table>
+<p>结论很反直觉：<strong>危险的不是那些会报错的字符，而是那些不报错却改变含义的字符</strong>（冒号、尾部点、尾部空格），以及那些能建出来但没人打得开的名字（控制字符）。</p>
+<h2>六、NFC 与 NFD：两个肉眼相同、字节不同的名字</h2>
+<p><code>café.md</code> 有两种写法：NFC（<code>é</code> = 1 个码点，7 个码点总计）与 NFD（<code>e</code> + 组合重音符 = 8 个码点）。</p>
+<table>
+<thead>
+<tr>
+<th>文件系统</th>
+<th>清单里几条</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>NTFS</td>
+<td><strong>2 条</strong>（两个并存）</td>
+</tr>
+<tr>
+<td>ext4</td>
+<td><strong>2 条</strong>（两个并存）</td>
+</tr>
+</tbody>
+</table>
+<p><strong>两边都不归一化</strong>，于是"同一篇文章"会分裂成两个文件：归一化形式取决于文本从哪来（macOS 的输入法/文件名默认 NFD）。清单里两条名字在终端里看起来完全一样，<code>diff</code> 不出来。</p>
+<p>（未测：APFS / HFS+ 的行为——它们在文件系统层做归一化，理论上会坍缩成一条。这条属于边界声明，不作为读数。）</p>
+<h2>七、同一个深路径，六个工具三个判决</h2>
+<p>把 2797 字符深的目录建出来（文件名合计 2808 字符），同一个文件、同一台机器：</p>
+<table>
+<thead>
+<tr>
+<th>动作</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python <code>open()</code> 裸调</td>
+<td><strong>OK</strong></td>
+</tr>
+<tr>
+<td>Node <code>fs.writeFileSync</code></td>
+<td><strong>OK</strong></td>
+</tr>
+<tr>
+<td><code>cmd</code> 重定向 <code>&gt; file</code></td>
+<td>rc=0，文件存在</td>
+</tr>
+<tr>
+<td><code>cmd</code> 跑脚本文件（<code>type</code> 那个 py）</td>
+<td>rc=0，输出正确</td>
+</tr>
+<tr>
+<td><code>git add</code>（默认）</td>
+<td><strong>rc=128</strong> <code>could not open directory 'd00xxx...'</code></td>
+</tr>
+<tr>
+<td><code>git -c core.longpaths=true add</code></td>
+<td><strong>rc=0</strong></td>
+</tr>
+<tr>
+<td><code>subprocess(cwd=深目录)</code>（裸路径与 <code>\\?\</code> 前缀都是）</td>
+<td><strong><code>NotADirectoryError WinError 267 目录名称无效</code></strong></td>
+</tr>
+<tr>
+<td><code>shutil.copy2</code></td>
+<td>OK</td>
+</tr>
+<tr>
+<td><code>zipfile</code></td>
+<td>OK（5609 字节）</td>
+</tr>
+<tr>
+<td><code>tarfile</code></td>
+<td>OK（10240 字节）</td>
+</tr>
+<tr>
+<td><code>os.walk</code></td>
+<td>见到 9 个文件</td>
+</tr>
+<tr>
+<td><code>shutil.rmtree(裸路径)</code></td>
+<td>OK，目录消失</td>
+</tr>
+<tr>
+<td><code>shutil.rmtree("\\\\?\\" + 路径)</code></td>
+<td><strong><code>FileNotFoundError WinError 3</code></strong></td>
+</tr>
+</tbody>
+</table>
+<p>三个判决：<strong>能写、能打包、能删</strong>；<strong>git 默认不认</strong>；<strong>新进程进不去那个目录当 cwd</strong>。</p>
+<p>第一条（能不能写）依赖一个注册表开关：本机 <code>LongPathsEnabled = 0x1</code>，所以 123 到 2807 字符逐级测下来<strong>全部成功</strong>。在没开这个开关的机器上，同样的代码会在 260 处开始失败——<strong>"我这儿能跑"在这里是环境属性，不是代码属性</strong>。</p>
+<p>第二条（git）是最常踩的：Agent 把产物写进深目录，<code>git add</code> 报 <code>could not open directory</code>，看上去像"文件不存在"，实际是 git 的路径限制，加一行 <code>core.longpaths=true</code> 就好。</p>
+<h2>八、"拼接"和"逃逸"是两件事</h2>
+<p><code>os.path.join</code> 在 Windows 上有一组反直觉规则（实测）：</p>
+<table>
+<thead>
+<tr>
+<th>基目录</th>
+<th>子串</th>
+<th><code>ntpath.join</code></th>
+<th><code>posixpath.join</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>base</code></td>
+<td><code>/etc/passwd</code></td>
+<td><code>\etc\passwd</code>（<strong>盘根相对</strong>，不是 <code>/etc/passwd</code>）</td>
+<td><code>/etc/passwd</code></td>
+</tr>
+<tr>
+<td><code>base</code></td>
+<td><code>C:\Windows\win.ini</code></td>
+<td><code>C:\Windows\win.ini</code>（<strong>丢弃基目录</strong>）</td>
+<td><code>base/C:\Windows\win.ini</code></td>
+</tr>
+<tr>
+<td><code>base</code></td>
+<td><code>sub/../../etc/passwd</code></td>
+<td><code>etc\passwd</code></td>
+<td><code>etc/passwd</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>pathlib</code> 也一样会丢基目录，而且它自带的"逃逸判据"会在最该报的地方报 False：</p>
+<table>
+<thead>
+<tr>
+<th>表达式</th>
+<th>结果</th>
+<th><code>escaped</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PurePosixPath('/safe/dir') / '/etc/passwd'</code></td>
+<td><code>/etc/passwd</code></td>
+<td><strong>True</strong></td>
+</tr>
+<tr>
+<td><code>PurePosixPath('/safe/dir') / '../../etc/passwd'</code></td>
+<td><code>/safe/dir/../../etc/passwd</code></td>
+<td><strong>False</strong>（实际解析到 <code>/etc/passwd</code>）</td>
+</tr>
+<tr>
+<td><code>PureWindowsPath('C:\safe\dir') / 'C:\Windows\x'</code></td>
+<td><code>C:\Windows\x</code></td>
+<td>True</td>
+</tr>
+<tr>
+<td><code>PureWindowsPath('C:\safe\dir') / '..\..\x'</code></td>
+<td><code>C:\safe\dir\..\..\x</code></td>
+<td><strong>False</strong></td>
+</tr>
+</tbody>
+</table>
+<p><code>..</code> 不会被 pathlib 判成逃逸，因为它没有解析（resolve）。<strong>判据必须落在"解析之后还在不在基目录里"，而不是"像不像绝对路径"。</strong></p>
+<p>实测在 <code>root/a/b</code> 里写 <code>../../escaped.txt</code>：文件落到 <code>root/escaped.txt</code>，<code>root/a/b</code> 里什么都没有（<code>landed_outside = True</code>）；而 <code>'..'</code> 在朴素清洗器里如果只被替换掉分隔符就没事，如果只被 <code>strip('/')</code> 掉就逃出去了——<strong>清洗器写对了是运气，判据写对了才是工程</strong>。</p>
+<p>一条能用的判据（实测通过）：</p>
+<pre><code class="language-python">def stays_inside(base_dir: str, candidate: str) -&gt; bool:
+    base = os.path.realpath(base_dir)
+    return os.path.commonpath([base, os.path.realpath(candidate)]) == base
+</code></pre>
+<p>实测：<code>../../escaped.txt</code> → False，<code>ok.txt</code> → True，<code>/etc/passwd</code> → False，<code>C:/Windows/x</code> → False。</p>
+<h2>九、给 Agent 的九条落地规矩</h2>
+<ol>
+<li><strong>永远不要用用户给的名字直接当文件名。</strong> 先过一层生成器：ASCII 冒号、<code>&lt;&gt;"|?*</code> 全部替换（不是删除，删除会把 <code>a:b</code> 和 <code>ab</code> 撞成一个）；全角标点保留。</li>
+<li><strong>去掉尾部所有点与空格</strong>，并且<strong>去掉后重新检查是否与已有名字冲突</strong>（<code>报告.txt.</code> 与 <code>报告.txt</code> 是同一个文件）。</li>
+<li><strong>长度预算按 UTF-8 字节算</strong>，名字 + 扩展名 <strong>≤ 251 字节</strong>；需要给中文留空间时按 83 字算。校验器里<strong>不要</strong>出现 <code>len(name) &lt;= 255</code>。</li>
+<li><strong>写完回读 <code>os.listdir</code></strong>，要求名字逐字节相等。<code>exists()</code> 和"没抛异常"都不算。</li>
+<li><strong>写完核对字节数</strong>：<code>os.path.getsize(实际写入路径)</code> 必须等于 <code>write()</code> 的返回值。前面那个 0 字节文件就是这么发现的。</li>
+<li><strong>归属判据用 <code>realpath + commonpath</code></strong>，不要用"以 <code>/</code> 开头"或 pathlib 的 <code>escaped</code>。</li>
+<li><strong>写文件的工具链和读文件、打包、提交的工具链要各测一次</strong>：git 默认不认长路径，<code>subprocess(cwd=深目录)</code> 直接 <code>WinError 267</code>，而 Python 自己读写全通。</li>
+<li><strong>文件名里不要出现 ASCII 冒号</strong>，尤其在跨平台项目里——它是唯一一个会把你写到另一个盘、或者把内容藏进另一个流的字符。</li>
+<li><strong>落盘前后都记一条</strong>：<code>(目录清单里的名字, 字节数, 实际路径)</code>。三格里任一格对不上，就是不成功，不管退出码是多少。</li>
+</ol>
+<h2>十、可复跑与边界声明</h2>
+<pre><code class="language-bash">python tools/pathlim/path_probe.py selftest     # 23/23，纯断言，不依赖外部状态
+python tools/pathlim/path_probe.py all          # Windows：名字规则 + 路径长度 + 拼接
+wsl python3 tools/pathlim/path_probe.py linux   # ext4 与 drvfs 对照
+</code></pre>
+<p>退出码：<code>0</code> 全部按预期 / <code>2</code> 实测与内部预期不符 / <code>3</code> 前置条件不满足 / <code>5</code> 自检失败。纯标准库，写盘只在临时目录内，结束即清理。</p>
+<p>边界（以下都不是读数）：</p>
+<ul>
+<li>只测了 <strong>NTFS（本机，<code>LongPathsEnabled=1</code>）与 WSL2 的 ext4 / drvfs</strong>；未测 macOS APFS / HFS+、SMB 网络盘、FAT32/exFAT、大小写敏感的 NTFS 目录、OneDrive/网盘同步盘。</li>
+<li>路径长度结论<strong>依赖那个注册表开关</strong>；开关为 0 的机器上边界在 260，本次没有复测。</li>
+<li>裸设备名（<code>CON</code>/<code>NUL</code>）本次观测到的是 <code>errno 22</code> 拒绝，<strong>没有</strong>复现"内容写进控制台"的历史行为；带扩展名的 <code>CON.txt</code> 等是普通文件。</li>
+<li>emoji 用的是 <code>😀</code>（U+1F600，UTF-16 代理对 / UTF-8 四字节）；其它码点分布（例如 3 字节 UTF-8 的非 BMP 字符）未逐个测。</li>
+<li>所有读数属于<strong>本次、本机、这两个文件系统</strong>。换机器请重跑 <code>all</code>，不要引用本文的数字当结论。</li>
+</ul>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
