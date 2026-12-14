@@ -163,7 +163,7 @@ def cmd_push(args):
         return EXIT_PRECONDITION
     base_tree = base_commit["tree"]["sha"]
 
-    changes = changed_paths(repo, args.base, "HEAD")
+    changes = changed_paths(repo, args.base_local or args.base, "HEAD")
     if not changes:
         print("本地 base..HEAD 没有任何改动，无需推送。", file=sys.stderr)
         return EXIT_PRECONDITION
@@ -465,6 +465,11 @@ def build_parser():
 
     sp = sub.add_parser("push", help="用 Git Data API 推送 base..HEAD 的改动")
     sp.add_argument("--base", required=True, help="远端当前 head（前 7 位即可）")
+    sp.add_argument(
+        "--base-local",
+        default="",
+        help="本地可解析的树/提交 sha，用于算 diff；服务端建过 commit（本地没有该对象）时填远端 head 的 tree",
+    )
     sp.add_argument("--repo", default=DEFAULT_REPO)
     sp.add_argument("--branch", default="main")
     sp.add_argument("--repo-dir", default="~/awesome-content-tools")

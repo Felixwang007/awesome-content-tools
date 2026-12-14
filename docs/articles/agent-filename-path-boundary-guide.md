@@ -111,7 +111,7 @@ Windows 上实测（每一项都是单独一次 `open`）：
 
 | 名字里的字符 | 结果 |
 |---|---|
-| `<` `>` `"` `\|` `?` `*` | `OSError errno 22 EINVAL`（写不进去） |
+| <code>&lt;</code> <code>&gt;</code> <code>&quot;</code> <code>&#124;</code> <code>?</code> <code>*</code> | `OSError errno 22 EINVAL`（写不进去） |
 | `\x01` `\x1f` `\x7f` | **允许**，能建出乱码名字 |
 | `CON.txt` `PRN.txt` `AUX.txt` `NUL.txt` `COM1.txt` `LPT1.txt` `COM0.txt` `CLOCK$.txt` | 普通文件，正常读写 |
 | 裸 `CON` / `NUL` / `AUX`（无扩展名，强制 `\\?\` 前缀） | `OSError errno 22`（本机无法建出这个名字） |
