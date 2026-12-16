@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>同一句「已完成✅」，len 说 4、字节说 12、显示列说 8：Agent 字符串处理要先写死用哪把尺</title>
+    <meta name="description" content="2026-12-16 本机实测（Windows 11 10.0.28000 + CPython 3.11.15，纯标准库，工具 tools/unistr/uni_probe.py selftest 29/29）：①同一个字符串五个长度：已完成✅ len=4 / UTF-8 字节 12 / 显示列 8；👨‍👩‍👧‍👦 len=7、字节=25、UTF-16=11、字素=1、显示列=8；NFD cafe\u0301 len=5 而肉眼 4 字；𠮷 len=1 但 UTF-16 单位=2（JS/bcrypt/MySQL 那条链按 2 数）。②截断按字节：'订单已完成✅，共3件商品' UTF-8 34 字节取前 8 直接 UnicodeDecodeError(pos 6)，errors='ignore' 只剩 '订单'；按码点切 ZWJ 家庭 emoji 得到 '👨\u200d👩\u200d' 半截序列（列 4 字素 1）；NFD 切前 4 码点 'café'→'cafe' 重音消失；'a\u00a0b'.split() 得 ['a','b']（NBSP 也当空白）而 split(' ') 得一条。③相等：NFC≠NFD（len 4 vs 5），normalize('NFC') 后相等，dict 用 NFC 做键拿 NFD 查得 None；全角 ＡＢＣ１２３≠ABC123 而 NFKC 后相等；int('１２３')=123、'²'.isdigit() True 但 isdecimal() False 且 int('²') 抛 ValueError、'٣'.isdecimal() True 且 int('٣')=3；'admin\u200b'≠'admin' len=6；\u202e RTL override。④大小写：ß.upper()='SS'（len 1→2）、ﬁ→FI、İ.lower() 长度 2、straße.upper() 长度 6→7；'STRASSE'.lower()=='straße'.lower() 为 False 而 casefold() 相等。⑤排序默认码点序：sorted 得 ['10','2','B','Z','a','e','é','中','阿','😀']，大写全在小写前，'中'(20013) < 'é'(233) 为 False，数字串 ['10','2','1'] 排成 ['1','10','2']，img10 在 img2 前。⑥正则：\w+ 把 '你好 world_1 混合abc' 切成 ['你好','world_1','混合abc']、\d+ 匹配全角 '１２3'、[0-9]+ 只取 '3'、. 对 '中文' 给两个匹配、\b\w+\b 得 ['中文abc','你好']（中文之间无词边界）、^.+$ 对 'a\n' 为 True 而 'a\nb' False（用 \Z/fullmatch）。⑦列宽：ljust(10) 拼中文表格必歪（订单号 len=3 占 6 列、已完成✅ len=4 占 8 列、e\u0301 len=2 占 1 列），给按 east_asian_width 补列的写法。⑧JSON：同对象 ensure_ascii=True 124 字符/124 字节 vs False 49 字符/79 字节；非 BMP 转义 \ud83d\ude00 往返相等。⑨十条落地规矩（入口 NFC、长度校验写明哪把尺、截断不按字节、别切 ZWJ、casefold、显式 key、正则写 [0-9]、isdecimal+int、清隐形字符且 strip() 删不掉 \u200b/\u2060/\ufeff/\u202e、列宽对齐+ensure_ascii=False）与五条边界（字素是近似算法、列宽终端相关、未测 ICU locale 排序、未穷举局部化大小写、JS/数据库那几列按规范推算）。">
+    <meta name="keywords" content="Unicode,字符串长度,UTF-8 字节,UTF-16 代理对,码点,字素,grapheme,emoji,ZWJ,组合符,NFC,NFD,NFKC,normalize,unicodedata,截断,truncate,UnicodeDecodeError,显示列宽,east_asian_width,wcwidth,ljust 表格对齐,casefold,大小写,ß,İ,排序,码点序,locale,拼音排序,正则,\w,\d,词边界,全角数字,isdigit,isdecimal,零宽空格,隐形字符,RTL override,ensure_ascii,json,agent 工程,字符串处理,Python,selftest">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-unicode-string-measurement-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>同一句「已完成✅」，len 说 4、字节说 12、显示列说 8：Agent 字符串处理要先写死用哪把尺</h1>
+<p>Agent 收到一段文本，要截断到「30 个字」、要判重、要排序、要拼一张对齐的表格。</p>
+<p>四件事，代码里都只用了一个函数：<code>len()</code>。</p>
+<p>于是同一条 <code>已完成✅</code>，<code>len()</code> 说 4，UTF-8 字节说 12，显示列说 8。同一个 4 个字的 emoji 家庭 <code>👨‍👩‍👧‍👦</code>，<code>len()</code> 说 <strong>7</strong>，字节说 <strong>25</strong>，UTF-16 说 <strong>11</strong>，字素（人眼看到的一个符号）说 <strong>1</strong>，显示列说 <strong>8</strong>。<strong>五个读数里没有一个错，它们量的是五样东西。</strong></p>
+<p>下面所有数字都是 2026-12-16 在本机实跑（Windows 11 <code>10.0.28000</code>，CPython <strong>3.11.15</strong>，纯标准库），工具 <a href="https://github.com/Felixwang007/awesome-content-tools/blob/main/tools/unistr/uni_probe.py"><code>tools/unistr/uni_probe.py</code></a> 可重跑复算，<code>selftest</code> <strong>29/29</strong> 通过。</p>
+<hr />
+<h2>一、五把尺：同一串字，五个数</h2>
+<table>
+<thead>
+<tr>
+<th>样本</th>
+<th style="text-align: right;">UTF-8 字节</th>
+<th style="text-align: right;">码点（<code>len</code>）</th>
+<th style="text-align: right;">UTF-16 单位</th>
+<th style="text-align: right;">字素（人眼）</th>
+<th style="text-align: right;">显示列</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>abc</code></td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">3</td>
+</tr>
+<tr>
+<td><code>中文</code></td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;"><strong>4</strong></td>
+</tr>
+<tr>
+<td><code>café</code>（NFC，单个 é 码点）</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr>
+<td><code>cafe\u0301</code>（NFD，e + 组合重音）</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;"><strong>5</strong></td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr>
+<td><code>𠮷</code>（U+20BB7，CJK 扩展 B）</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;"><strong>2</strong></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2</td>
+</tr>
+<tr>
+<td><code>👍</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2</td>
+</tr>
+<tr>
+<td><code>👍🏽</code>（带肤色）</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;"><strong>1</strong></td>
+<td style="text-align: right;">4</td>
+</tr>
+<tr>
+<td><code>🇨🇳</code>（区域指示符×2）</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;"><strong>1</strong></td>
+<td style="text-align: right;">2</td>
+</tr>
+<tr>
+<td><code>👨‍👩‍👧‍👦</code>（ZWJ 连 4 人）</td>
+<td style="text-align: right;"><strong>25</strong></td>
+<td style="text-align: right;"><strong>7</strong></td>
+<td style="text-align: right;"><strong>11</strong></td>
+<td style="text-align: right;"><strong>1</strong></td>
+<td style="text-align: right;">8</td>
+</tr>
+<tr>
+<td><code>e</code> + <code>◌́</code> + <code>◌̣</code></td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>ｱ</code>（半角片假名）</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>ア</code>（全角片假名）</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;"><strong>2</strong></td>
+</tr>
+</tbody>
+</table>
+<p>往下掉坑的四个具体位置：</p>
+<ol>
+<li><strong><code>len()</code> 是码点数，不是字符数。</strong> NFD 的 <code>café</code> 肉眼 4 个字符，<code>len()</code> 给 5；<code>👨‍👩‍👧‍👦</code> 肉眼 1 个，<code>len()</code> 给 7。</li>
+<li><strong>非 BMP 字符（<code>𠮷</code>、emoji）在 UTF-16 里是 2 个单位。</strong> JS 的 <code>"𠮷".length === 2</code>，bcrypt 按 72 字节/UTF-16 截断，MySQL <code>utf8mb4</code> 的 <code>VARCHAR(255)</code> 按码点数。同一句 255 字的限制，三条链路三个边界。</li>
+<li><strong>字节数不是字符数的常数倍。</strong> <code>abc</code> 1×、中文 3×、emoji 4×、ZWJ 家庭 25/7≈3.6× 还带结构。</li>
+<li><strong>显示列不等于码点也不等于字节。</strong> <code>订单号</code> <code>len=3</code> 占 <strong>6</strong> 列，<code>已完成✅</code> <code>len=4</code> 占 <strong>8</strong> 列，<code>e\u0301</code> <code>len=2</code> 占 <strong>1</strong> 列。</li>
+</ol>
+<hr />
+<h2>二、截断：断在哪儿，取决于你按哪把尺切</h2>
+<p>同一句 <code>订单已完成✅，共3件商品</code>（<code>len=12</code>，UTF-8 <strong>34</strong> 字节，显示 <strong>23</strong> 列），要求「留 8」：</p>
+<table>
+<thead>
+<tr>
+<th>切法</th>
+<th>结果</th>
+<th>代价</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>按码点 <code>text[:8]</code></td>
+<td><code>'订单已完成✅，共'</code></td>
+<td>看着还行，但砍在逗号后、语意半截</td>
+</tr>
+<tr>
+<td>按字节 <code>encode()[:8]</code></td>
+<td><code>b'\xe8\xae\xa2\xe5\x8d\x95\xe5\xb7'</code></td>
+<td><strong>直接 <code>decode()</code> 抛 <code>UnicodeDecodeError: unexpected end of data (pos 6)</code></strong>；<code>errors='ignore'</code> 只剩 <code>'订单'</code>——丢 75%</td>
+</tr>
+<tr>
+<td>按显示列（预算 12 列）</td>
+<td><code>'订单已完成✅'</code>，实占 12 列</td>
+<td>表格里唯一能对得齐的那一种</td>
+</tr>
+</tbody>
+</table>
+<p>按字节切是最常见的一种「线上偶发乱码」成因：<strong>输入一半是中文时才会崩</strong>，英文测试数据永远测不出来。<code>errors='ignore'</code> 更坏——它不报错，静默把句子砍成 <code>'订单'</code>。</p>
+<p>按码点切也不是就安全了。ZWJ 家庭 emoji 的每个前缀：</p>
+<table>
+<thead>
+<tr>
+<th>切法</th>
+<th>结果</th>
+<th style="text-align: right;">显示列</th>
+<th style="text-align: right;">字素</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fam[:1]</code></td>
+<td><code>'👨'</code></td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>fam[:2]</code></td>
+<td><code>'👨\u200d'</code>（男人 + 零宽连接符）</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>fam[:3]</code></td>
+<td><code>'👨\u200d👩'</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>fam[:4]</code></td>
+<td><code>'👨\u200d👩\u200d'</code></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>fam[:7]</code></td>
+<td>全家</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>码点切在 ZWJ 中间，得到的是半截序列</strong>：终端里可能显示成两个分开的人，也可能显示成豆腐块，取决于渲染器。NFD 的 <code>café</code> 切成前 4 个码点得到 <code>'cafe'</code>——重音被砍掉，<strong><code>café</code> 变 <code>cafe</code>，词义没变但搜索/去重全对不上</strong>。</p>
+<p>还有两个顺手的坑：<code>'a\u00a0b'</code>（不换行空格）<code>len=3</code>，但 <code>.split()</code> 得 <code>['a', 'b']</code>、<code>.split(' ')</code> 得 <code>['a\xa0b']</code>——<strong>默认 <code>split()</code> 按 Unicode 空白切，NBSP 也在里面</strong>。</p>
+<hr />
+<h2>三、相等：长得一模一样，<code>==</code> 说不相等</h2>
+<pre><code>NFC &quot;café&quot; == NFD &quot;cafe\u0301&quot;      → False   (len 4 vs 5)
+normalize('NFC', NFD) == NFC        → True
+{nfc: 1}.get(nfd)                   → None    ← dict 查不到
+</code></pre>
+<p>同一个词，两个码点序列，从输入法、剪贴板、macOS 文件名、不同数据库字段进来都可能是另一种形式。<strong>判重前必须 <code>unicodedata.normalize('NFC', s)</code>，或者存进去时就归一化</strong>，否则同一份数据里会有两条「café」。</p>
+<p>全角半角是同一类问题的另一支：</p>
+<ul>
+<li><code>'ＡＢＣ１２３' == 'ABC123'</code> → <strong>False</strong>；<code>normalize('NFKC', ...)</code> 后 → <strong>True</strong>（NFKC 把全角字母数字折成半角）</li>
+<li><code>int('１２３')</code> → <strong>123</strong>——全角数字能被 <code>int()</code> 吃掉，校验器却常常用 <code>[0-9]</code> 把它挡掉，于是同一份输入「校验通过、解析失败」或反过来</li>
+<li><code>'²'.isdigit()</code> 是 <strong>True</strong>，<code>'²'.isdecimal()</code> 是 <strong>False</strong>，<code>int('²')</code> 抛 <strong>ValueError</strong>——<strong><code>isdigit()</code> 放行的东西 <code>int()</code> 不一定收</strong>；<code>'٣'</code>（阿拉伯-印度数字）<code>isdecimal()</code> 是 True，<code>int('٣')</code> = <strong>3</strong></li>
+</ul>
+<p>隐形字符：<code>'admin\u200b'</code>（零宽空格）<code>== 'admin'</code> 是 <strong>False</strong>，<code>len=6</code>，打印出来和 <code>admin</code> 没区别——用户名去重、白名单比对、日志检索全会被它骗过。<code>'\u202eabc'</code>（RTL override）<code>len=4</code>，在终端里会把后面整行文字倒序显示。</p>
+<hr />
+<h2>四、大小写：<code>.upper()</code> 会改长度，<code>.lower()</code> 也会</h2>
+<table>
+<thead>
+<tr>
+<th>字符</th>
+<th><code>.upper()</code></th>
+<th><code>.lower()</code></th>
+<th><code>.casefold()</code></th>
+<th style="text-align: right;">长度变化</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ß</code></td>
+<td><code>SS</code></td>
+<td><code>ß</code></td>
+<td><code>ss</code></td>
+<td style="text-align: right;">1 → <strong>2</strong></td>
+</tr>
+<tr>
+<td><code>ﬁ</code>（连字）</td>
+<td><code>FI</code></td>
+<td><code>ﬁ</code></td>
+<td><code>fi</code></td>
+<td style="text-align: right;">1 → 2</td>
+</tr>
+<tr>
+<td><code>İ</code>（带点大写 I）</td>
+<td><code>İ</code></td>
+<td><code>i̇</code>（i + 组合点）</td>
+<td><code>i̇</code></td>
+<td style="text-align: right;">1 → <strong>2</strong>（lower 那边）</td>
+</tr>
+<tr>
+<td><code>straße</code></td>
+<td><code>STRASSE</code></td>
+<td><code>straße</code></td>
+<td><code>strasse</code></td>
+<td style="text-align: right;">6 → <strong>7</strong></td>
+</tr>
+</tbody>
+</table>
+<p>于是三件会出事的写法：</p>
+<ul>
+<li><code>assert len(s.lower()) == len(s)</code> —— <code>İ</code> 上直接挂</li>
+<li><code>s.upper()[:n]</code> 当「转大写再截断」——<code>ß</code> 变成 <code>SS</code>，截断位置挪了一格</li>
+<li>大小写不敏感比较用 <code>.lower()</code>——<code>'STRASSE'.lower()=='straße'.lower()</code> 是 <strong>False</strong>；<code>.casefold()</code> 才是 <strong>True</strong></li>
+</ul>
+<hr />
+<h2>五、排序：默认是码点序，不是拼音、不是字典序、也不是数值序</h2>
+<pre><code>sorted([&quot;Z&quot;,&quot;a&quot;,&quot;B&quot;,&quot;中&quot;,&quot;阿&quot;,&quot;é&quot;,&quot;e&quot;,&quot;😀&quot;,&quot;10&quot;,&quot;2&quot;])
+→ ['10', '2', 'B', 'Z', 'a', 'e', 'é', '中', '阿', '😀']
+</code></pre>
+<p>三点：</p>
+<ol>
+<li><strong>大写字母全部排在小写前面</strong>（<code>'Z'</code>=90 &lt; <code>'a'</code>=97），目录列表里 <code>Report.pdf</code> 排在 <code>apple.txt</code> 前不算 bug。</li>
+<li><strong>中文按码点排，不是拼音</strong>：<code>'中' &lt; 'é'</code> 是 <strong>False</strong>（20013 vs 233）——<code>阿</code>(38463) 排在 <code>😀</code>(128512) 前纯属码点顺序，和拼音、笔画都无关。</li>
+<li><strong>数字串按字符串排</strong>：<code>sorted(['10','2','1'])</code> → <code>['1','10','2']</code>；文件名 <code>img10</code> 排在 <code>img2</code> 前，要补零成 <code>img010</code>/<code>img002</code> 才可比。</li>
+</ol>
+<p>需要字典序/拼音序就得显式给 <code>key=</code>（或装 ICU/locale 库）。<strong>默认 <code>sorted()</code> 的语义是「按码点」，不是「按人觉得的顺序」。</strong></p>
+<hr />
+<h2>六、正则：<code>\w</code>、<code>\d</code>、<code>.</code>、<code>\b</code> 全都按 Unicode 算</h2>
+<table>
+<thead>
+<tr>
+<th>表达式</th>
+<th>输入</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>\w+</code></td>
+<td><code>'你好 world_1 混合abc'</code></td>
+<td><code>['你好', 'world_1', '混合abc']</code></td>
+</tr>
+<tr>
+<td><code>[A-Za-z]+</code></td>
+<td>同上</td>
+<td><code>['world', 'abc']</code></td>
+</tr>
+<tr>
+<td><code>\d+</code></td>
+<td><code>'x１２3'</code></td>
+<td><code>['１２3']</code>（全角数字也是 <code>\d</code>）</td>
+</tr>
+<tr>
+<td><code>[0-9]+</code></td>
+<td><code>'x１２3'</code></td>
+<td><code>['3']</code></td>
+</tr>
+<tr>
+<td><code>.</code></td>
+<td><code>'中文'</code></td>
+<td><code>['中', '文']</code>（按码点，一个匹配一个）</td>
+</tr>
+<tr>
+<td><code>\b\w+\b</code></td>
+<td><code>'中文abc 你好'</code></td>
+<td><code>['中文abc', '你好']</code>——<strong>中文也是 <code>\w</code>，<code>中文abc</code> 之间没有词边界</strong></td>
+</tr>
+<tr>
+<td><code>^.+$</code></td>
+<td><code>'a\n'</code></td>
+<td><strong>True</strong>（<code>$</code> 允许末尾那一个换行）；<code>'a\nb'</code> False</td>
+</tr>
+<tr>
+<td><code>\w</code></td>
+<td><code>'𠮷a'</code></td>
+<td>2 个匹配（非 BMP 字符正则仍算 1 个）</td>
+</tr>
+</tbody>
+</table>
+<p>结论写死两条：<strong>要 ASCII 就显式写 <code>[A-Za-z]</code> / <code>[0-9]</code>，要整串匹配就用 <code>re.fullmatch</code> 或 <code>\Z</code>，不要用 <code>$</code>。</strong> 想做中文分词、按英文单词切词，<code>\w</code> 和 <code>\b</code> 帮不了你。</p>
+<hr />
+<h2>七、终端对齐：<code>ljust</code> 按码点补，表格一定歪</h2>
+<pre><code>ljust(10) 直接拼:
+  订单号       |A-001        ← 3 个字占 6 列，补 7 个空格 = 13 列
+  状态        |已完成✅      ← 2 个字 + 1 个 emoji
+  备注        |暂无
+</code></pre>
+<p>按显示列补齐（目标 12 列）：</p>
+<pre><code>  订单号      |A-001
+  状态        |已完成✅
+  备注        |暂无
+</code></pre>
+<p><code>'订单号'</code> <code>len=3</code> 占 6 列，<code>'已完成✅'</code> <code>len=4</code> 占 8 列，<code>'e\u0301'</code> <code>len=2</code> 占 1 列。<strong>列宽表不是常量</strong>：东亚宽字符 W/F 记 2 列（<code>unicodedata.east_asian_width</code>），组合符/控制符/格式符记 0 列，其余 1 列。这张表本身也有例外（emoji 的渲染宽度由终端字体决定，ZWJ 序列有的终端画 2 列有的画 8 列），所以它只能保证「比 <code>ljust</code> 好」，不能保证「所有终端一致」。</p>
+<hr />
+<h2>八、JSON：<code>ensure_ascii</code> 让中文体积翻 3 倍</h2>
+<p>同一份对象 <code>{"标题": "人民日报评中美关系", "tags": ["中文", "测试"], "n": 3}</code>：</p>
+<table>
+<thead>
+<tr>
+<th>写法</th>
+<th style="text-align: right;">字符数</th>
+<th style="text-align: right;">UTF-8 字节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>json.dumps(obj, ensure_ascii=True)</code>（默认）</td>
+<td style="text-align: right;"><strong>124</strong></td>
+<td style="text-align: right;">124</td>
+</tr>
+<tr>
+<td><code>json.dumps(obj, ensure_ascii=False)</code></td>
+<td style="text-align: right;">49</td>
+<td style="text-align: right;">79</td>
+</tr>
+</tbody>
+</table>
+<p>往返 <code>json.loads</code> 都相等。区别只在<strong>体积</strong>：默认把每个中文写成 <code>\u4eba\u6c11...</code>，6 字节变 6 个 ASCII 字符（同样是 6 字节，但不再是「人读得懂的中文」，日志里整段变 <code>\uXXXX</code>）。存日志、拼 prompt、写文件时<strong>显式写 <code>ensure_ascii=False</code></strong>；对外网关要求全 ASCII 时再开回来。</p>
+<p>非 BMP：<code>json.dumps('😀')</code> 得 <code>"\ud83d\ude00"</code>（代理对转义），<code>json.loads</code> 往返相等——JSON 层没问题，问题只在<strong>下游有谁按 UTF-16 单位或按字节数限长</strong>（见第一节）。</p>
+<hr />
+<h2>九、给 Agent 的十条落地规矩</h2>
+<ol>
+<li><strong>在入口处就归一化</strong>：所有用户输入 / 外部数据做 <code>unicodedata.normalize('NFC', s)</code>，存储前统一；比较前 <code>casefold()</code> 再比。</li>
+<li><strong>长度校验必须写明是哪把尺</strong>：<code>len()</code> 是码点；API 限长多为码点；JS/bcrypt 按 UTF-16 单位；数据库 VARCHAR 按字符；网络/文件预算按 UTF-8 字节；展示按显示列。<strong>写 <code>len(s) &lt;= 255</code> 而不写注释，等于把尺子交给运气。</strong></li>
+<li><strong>截断永不按字节</strong>：要么按码点（安全但不保证视觉完整），要么按字素/显示列；拿不准就用「按 UTF-8 字节截 + 往回退到合法码点边界再 decode」。</li>
+<li><strong>别切在 ZWJ / 组合符中间</strong>：截断后重新 <code>normalize('NFC')</code>，或用近似字素分段后再切。</li>
+<li><strong>大小写不敏感比较只用 <code>casefold()</code></strong>，且不要假设转换前后长度相等。</li>
+<li><strong>排序永远显式 <code>key=</code></strong>：数值用 <code>int()</code>，中文要拼音就上 locale/拼音库，文件名要字符串序就补零。默认 <code>sorted()</code> 是码点序。</li>
+<li><strong>正则明确 ASCII 还是 Unicode</strong>：<code>[0-9]</code>、<code>[A-Za-z]</code>、<code>re.fullmatch</code> / <code>\Z</code>；<code>\d</code>/<code>\w</code>/<code>\b</code> 在中文与全角数字上会给惊喜。</li>
+<li><strong>校验「是不是数字」用 <code>isdecimal()</code> + <code>int()</code> 试转</strong>，不要用 <code>isdigit()</code>（<code>'²'</code> 会过 <code>isdigit</code> 但 <code>int()</code> 抛错）；要严格 ASCII 数字就 <code>re.fullmatch(r'[0-9]+', s)</code>。</li>
+<li><strong>隐形字符要清洗</strong>：<code>\u200b</code> <code>\u200c</code> <code>\u200d</code> <code>\u2060</code> <code>\ufeff</code> <code>\u202a-\u202e</code> 在比对/存键/写日志时先剔除或转义。本机实测：<code>'\u200b'</code>、<code>'\u2060'</code>、<code>'\ufeff'</code>、<code>'\u202e'</code> 的 <code>isspace()</code> 都是 <strong>False</strong>，<code>strip()</code> 一个也删不掉（<code>'a\u200bb'.strip()</code> 长度仍是 3）；<code>\u00a0</code> 是 <code>isspace=True</code>、<code>strip()</code> 能删，但 <code>split()</code> 会把它当分隔符。</li>
+<li><strong>表格对齐用列宽函数</strong>，别用 <code>ljust</code>；JSON 日志默认 <code>ensure_ascii=False</code> 并<strong>显式</strong>写在调用处。</li>
+</ol>
+<hr />
+<h2>十、可复跑与边界声明</h2>
+<pre><code class="language-bash">python tools/unistr/uni_probe.py selftest    # 29/29，纯断言，不读外部状态
+python tools/unistr/uni_probe.py all         # 五把尺 / 截断 / 相等 / 大小写 / 排序 / 正则 / 列宽 / JSON
+python tools/unistr/uni_probe.py rulers      # 只跑某一节
+</code></pre>
+<p>退出码：<code>0</code> 正常（selftest 全过）/ <code>1</code> selftest 有失败 / <code>2</code> 未知子命令。纯标准库零依赖，不写盘。</p>
+<p>边界（以下都不是读数）：</p>
+<ul>
+<li>字素计数是<strong>近似算法</strong>（组合符 Mn/Mc/Me、变体选择符、肤色修饰、ZWJ 连接、区域指示符成对），未覆盖 Hangul Jamo 组合、键帽序列的完整规则；要严格分段需要 <code>grapheme</code> / <code>uniseg</code> 库。</li>
+<li>显示列宽按 <code>unicodedata.east_asian_width</code> 的 W/F=2 近似，<strong>不同终端对 emoji 与 ZWJ 序列的实际渲染宽度并不一致</strong>（有的画 2 列有的画 8 列），文中列数只在「该算法下」成立。</li>
+<li>排序只测了 Python 3.11 的默认码点序，<strong>没有测 ICU / locale 排序</strong>（中文拼音序需要额外库）。</li>
+<li>大小写案例取自 Unicode 常见样本（ß ﬁ İ Σ ǅ），未穷举土耳其语等局部化规则。</li>
+<li>所有读数属于 <strong>CPython 3.11.15 / Windows 11（UTF-16 内部表示是 CPython 的 <code>len</code> 不影响的，但 JS/数据库那几列是按其规范推算，不是本机实测）</strong>。换语言、换数据库请重跑对应链路再引用数字。<strong>「一个字符串有多长」不是一个数，是一张表。</strong></li>
+</ul>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
