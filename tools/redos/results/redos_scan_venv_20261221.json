@@ -1,0 +1,995 @@
+{
+ "generated_at": "2026-12-21",
+ "host": "Windows 11 10.0.28000 / CPython 3.11.15 (stdlib re)",
+ "root": "hermes-agent venv Lib/site-packages (third-party packages only)",
+ "files": 60235,
+ "parsed": 60145,
+ "patterns": 10483,
+ "findings_total": 99,
+ "by_rule": {
+  "REDOS002": 44,
+  "REDOS001": 55
+ },
+ "in_test_dirs": 17,
+ "distinct_files": 56,
+ "distinct_patterns": 80,
+ "pattern_ends_with_anchor": 13,
+ "measured": {
+  "dnsrecon/__main__.py:1485": {
+   "rule": "REDOS001",
+   "factor_per_char": 2.019,
+   "n14_ms": 0.477,
+   "n26_ms": 1868.84,
+   "verdict": "EXPONENTIAL"
+  },
+  "html5lib/filters/sanitizer.py:896": {
+   "verdict": "LINEAR",
+   "factor_per_char": 1.021,
+   "note": "also LINEAR with tailored inputs a:a; * n and a: * n"
+  },
+  "langchain_community/document_loaders/mintbase.py:123": {
+   "verdict": "LINEAR",
+   "factor_per_char": 0.984,
+   "note": "also LINEAR with tailored input a- * n"
+  },
+  "asn1crypto/x509.py:2748": {
+   "verdict": "LINEAR",
+   "factor_per_char": 1.083,
+   "note": "also LINEAR with tailored input a. * n"
+  },
+  "yt_dlp/webvtt.py:238/246/254": {
+   "verdict": "LINEAR",
+   "factor_per_char": 1.0,
+   "note": "also LINEAR with tailored \"STYLE\\na\\n*a\\nx\" style inputs"
+  },
+  "tools/deai_lint.py:142 (own repo)": {
+   "verdict": "LINEAR",
+   "factor_per_char": 1.047
+  }
+ },
+ "anchored_vs_unanchored_demo": {
+  "pattern": "(?:\\r\\n|\\r|\\n)+$",
+  "anchored_ms": {
+   "n4": 0.006,
+   "n8": 0.025,
+   "n12": 0.191,
+   "n16": 2.873,
+   "n20": 44.544,
+   "n24": 703.496,
+   "n28": "TIMEOUT>4s"
+  },
+  "unanchored_ms": {
+   "n4": 0.002,
+   "n8": 0.004,
+   "n12": 0.004,
+   "n16": 0.004,
+   "n20": 0.004,
+   "n24": 0.004,
+   "n28": 0.004
+  },
+  "note": "n = number of \\r\\n pairs; every corpus hit of this shape is unanchored (re.sub / {2,})"
+ },
+ "engine_swap": {
+  "pattern_n26_std_vs_regex_ms": {
+   "^([a-z]+,?)+$": [
+    1829.3,
+    0.3
+   ],
+   "^(a+)+$": [
+    1219.0,
+    0.3
+   ],
+   "^(a|aa)+$": [
+    11.9,
+    31.8
+   ]
+  },
+  "crlf_anchored_n24_std_vs_regex_ms": [
+   627.8,
+   1732.3
+  ],
+  "regex_timeout_0_2s_on_crlf": "TimeoutError"
+ },
+ "timeout_enforcement": {
+  "thread_join_1s_returned_after_s": 20.08,
+  "subprocess_isolation_kill_s": [
+   1.02,
+   1.02,
+   1.01
+  ],
+  "signal_SIGALRM_available": false
+ },
+ "findings": [
+  {
+   "file": "aiohttp/_websocket/helpers.py",
+   "line": 67,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "^(?:;\\s*(?:(server_no_context_takeover)|(client_no_context_takeover)|(server_max_window_bits(?:=(\\d+))?)|(client_max_window_bits(?:=(\\d+))?)))*$",
+   "test_dir": false
+  },
+  {
+   "file": "asn1crypto/x509.py",
+   "line": 2748,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^(\\*\\.)?(?:[a-zA-Z0-9](?:[a-zA-Z0-9\\-]*[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,}$",
+   "test_dir": false
+  },
+  {
+   "file": "crawl4ai/processors/pdf/utils.py",
+   "line": 89,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^\\s*[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s*(?:[†*0-9]+)?(?:,\\s*[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s*(?:[†*0-9]+)?)*(?:,\\s*(?:and|&)\\s+[A-Z][a-zA-Z]+(?:\\s+[A-Z",
+   "test_dir": false
+  },
+  {
+   "file": "crawl4ai/processors/pdf/utils.py",
+   "line": 89,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^\\s*[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s*(?:[†*0-9]+)?(?:,\\s*[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s*(?:[†*0-9]+)?)*(?:,\\s*(?:and|&)\\s+[A-Z][a-zA-Z]+(?:\\s+[A-Z",
+   "test_dir": false
+  },
+  {
+   "file": "crawl4ai/processors/pdf/utils.py",
+   "line": 230,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^\\s*[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s*(?:[†*0-9]+)?(?:,\\s*[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s*(?:[†*0-9]+)?)*(?:,\\s*(?:and|&)\\s+[A-Z][a-zA-Z]+(?:\\s+[A-Z",
+   "test_dir": false
+  },
+  {
+   "file": "crawl4ai/processors/pdf/utils.py",
+   "line": 230,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^\\s*[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s*(?:[†*0-9]+)?(?:,\\s*[A-Z][a-zA-Z]+(?:\\s+[A-Z][a-zA-Z]+)*\\s*(?:[†*0-9]+)?)*(?:,\\s*(?:and|&)\\s+[A-Z][a-zA-Z]+(?:\\s+[A-Z",
+   "test_dir": false
+  },
+  {
+   "file": "cyclopts/ext/mkdocs.py",
+   "line": 107,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^::: cyclopts\\n(?:[ \\t]+.*\\n?)*",
+   "test_dir": false
+  },
+  {
+   "file": "dnsrecon/__main__.py",
+   "line": 1485,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.match",
+   "pattern": "^([a-z]+,?)+$",
+   "test_dir": false
+  },
+  {
+   "file": "docstring_parser/numpydoc.py",
+   "line": 49,
+   "rule": "REDOS002",
+   "why": "alternation with empty branch",
+   "api": "re.compile",
+   "pattern": "(?P<type>.*?)(?:, default|\\(default\\))(?: | |=| = |= |: |)*(?P<value>.*)$",
+   "test_dir": false
+  },
+  {
+   "file": "h8mail/utils/url.py",
+   "line": 18,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.findall",
+   "pattern": "http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\\(\\), ]|(?:%[0-9a-fA-F][0-9a-fA-F]))+",
+   "test_dir": false
+  },
+  {
+   "file": "html5lib/filters/sanitizer.py",
+   "line": 894,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.match",
+   "pattern": "^([:,;#%.\\sa-zA-Z0-9!]|\\w-\\w|'[\\s\\w]+'|\"[\\s\\w]+\"|\\([\\d,\\s]+\\))*$",
+   "test_dir": false
+  },
+  {
+   "file": "html5lib/filters/sanitizer.py",
+   "line": 896,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.match",
+   "pattern": "^\\s*([-\\w]+\\s*:[^:;]*(;\\s*|$))*$",
+   "test_dir": false
+  },
+  {
+   "file": "huggingface_hub/utils/_dotenv.py",
+   "line": 27,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "\n        ^\\s*\n        (?:export[^\\S\\n]+)?               # optional export\n        ([A-Za-z_][A-Za-z0-9_]*)          # key\n        [^\\S\\n]*(=)?[^\\S\\n]*\n        (",
+   "test_dir": false
+  },
+  {
+   "file": "IPython/core/completer.py",
+   "line": 1867,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n(  # match dict-referring - or any get item object - expression\n    .+\n)\n\\[   # open bracket\n\\s*  # and optional whitespace\n# Capture any number of seriali",
+   "test_dir": false
+  },
+  {
+   "file": "IPython/core/completer.py",
+   "line": 1867,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n(  # match dict-referring - or any get item object - expression\n    .+\n)\n\\[   # open bracket\n\\s*  # and optional whitespace\n# Capture any number of seriali",
+   "test_dir": false
+  },
+  {
+   "file": "IPython/core/completer.py",
+   "line": 1867,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n(  # match dict-referring - or any get item object - expression\n    .+\n)\n\\[   # open bracket\n\\s*  # and optional whitespace\n# Capture any number of seriali",
+   "test_dir": false
+  },
+  {
+   "file": "IPython/core/completer.py",
+   "line": 1867,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n(  # match dict-referring - or any get item object - expression\n    .+\n)\n\\[   # open bracket\n\\s*  # and optional whitespace\n# Capture any number of seriali",
+   "test_dir": false
+  },
+  {
+   "file": "IPython/core/completer.py",
+   "line": 1867,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n(  # match dict-referring - or any get item object - expression\n    .+\n)\n\\[   # open bracket\n\\s*  # and optional whitespace\n# Capture any number of seriali",
+   "test_dir": false
+  },
+  {
+   "file": "jedi/inference/compiled/value.py",
+   "line": 579,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(,\\n|[^\\n-])+",
+   "test_dir": false
+  },
+  {
+   "file": "langchain_community/document_loaders/mintbase.py",
+   "line": 123,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.match",
+   "pattern": "^(([a-z\\d]+[\\-_])*[a-z\\d]+\\.)*([a-z\\d]+[\\-_])*[a-z\\d]+$",
+   "test_dir": false
+  },
+  {
+   "file": "makefun/main.py",
+   "line": 72,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?s)^\\s*(?P<funcname>[_\\w][_\\w\\d]*)?\\s*\\(\\s*(?P<params>.*?)\\s*\\)\\s*(((?P<typed_return_hint>->\\s*[^:]+)?(?P<colon>:)?\\s*)|:\\s*#\\s*(?P<comment_return_hint>.+))*$",
+   "test_dir": false
+  },
+  {
+   "file": "makefun/main.py",
+   "line": 72,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?s)^\\s*(?P<funcname>[_\\w][_\\w\\d]*)?\\s*\\(\\s*(?P<params>.*?)\\s*\\)\\s*(((?P<typed_return_hint>->\\s*[^:]+)?(?P<colon>:)?\\s*)|:\\s*#\\s*(?P<comment_return_hint>.+))*$",
+   "test_dir": false
+  },
+  {
+   "file": "mako/codegen.py",
+   "line": 1263,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^for\\s+((?:\\(?)\\s*(?:\\(?)\\s*[A-Za-z_][A-Za-z_0-9]*(?:\\s*,\\s*(?:[A-Za-z_][A-Za-z_0-9]*),??)*\\s*(?:\\)?)(?:\\s*,\\s*(?:(?:\\(?)\\s*[A-Za-z_][A-Za-z_0-9]*(?:\\s*,\\s*(?:[",
+   "test_dir": false
+  },
+  {
+   "file": "markdown/htmlparser.py",
+   "line": 61,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "\n  <[a-zA-Z][^`\\t\\n\\r\\f />\\x00]*       # tag name <= added backtick here\n  (?:[\\s/]*                           # optional whitespace before attribute name\n    (",
+   "test_dir": false
+  },
+  {
+   "file": "markdown/htmlparser.py",
+   "line": 61,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "\n  <[a-zA-Z][^`\\t\\n\\r\\f />\\x00]*       # tag name <= added backtick here\n  (?:[\\s/]*                           # optional whitespace before attribute name\n    (",
+   "test_dir": false
+  },
+  {
+   "file": "markdown/htmlparser.py",
+   "line": 61,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "\n  <[a-zA-Z][^`\\t\\n\\r\\f />\\x00]*       # tag name <= added backtick here\n  (?:[\\s/]*                           # optional whitespace before attribute name\n    (",
+   "test_dir": false
+  },
+  {
+   "file": "markdown/htmlparser.py",
+   "line": 76,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "\n  [a-zA-Z][^`\\t\\n\\r\\f />]*           # tag name\n  [\\t\\n\\r\\f /]*                     # optional whitespace before attribute name\n  (?:(?<=['\"\\t\\n\\r\\f /])[^`\\t\\n",
+   "test_dir": false
+  },
+  {
+   "file": "markdown/htmlparser.py",
+   "line": 76,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "\n  [a-zA-Z][^`\\t\\n\\r\\f />]*           # tag name\n  [\\t\\n\\r\\f /]*                     # optional whitespace before attribute name\n  (?:(?<=['\"\\t\\n\\r\\f /])[^`\\t\\n",
+   "test_dir": false
+  },
+  {
+   "file": "matplotlib/artist.py",
+   "line": 1465,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "\\n\\s*(?:\\.\\.\\s+)?ACCEPTS:\\s*((?:.|\\n)*?)(?:$|(?:\\n\\n))",
+   "test_dir": false
+  },
+  {
+   "file": "nltk/app/chunkparser_app.py",
+   "line": 310,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.sub",
+   "pattern": "((\\\\.|[^#])*)(#.*)?",
+   "test_dir": false
+  },
+  {
+   "file": "nltk/app/chunkparser_app.py",
+   "line": 1225,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.match",
+   "pattern": "(\\\\.|[^#])*(#.*)?",
+   "test_dir": false
+  },
+  {
+   "file": "nltk/app/chunkparser_app.py",
+   "line": 1248,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.sub",
+   "pattern": "((\\\\.|[^#])*)(#.*)?",
+   "test_dir": false
+  },
+  {
+   "file": "nltk/chunk/regexp.py",
+   "line": 385,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.match",
+   "pattern": "(?P<rule>(\\\\.|[^#])*)(?P<comment>#.*)?",
+   "test_dir": false
+  },
+  {
+   "file": "nltk/chunk/regexp.py",
+   "line": 1244,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "regex.compile",
+   "pattern": "(?P<nonterminal>(\\.|[^:])*)(:(?P<rule>.*))",
+   "test_dir": false
+  },
+  {
+   "file": "nltk/corpus/reader/xmldocs.py",
+   "line": 238,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "\n        [^<]*\n        (\n          ((<!--(?:(?!-->).)*-->)              |  # comment\n           (<!\\[CDATA\\[(?:(?!\\]\\]>).)*\\]\\]>)     |  # raw character data\n  ",
+   "test_dir": false
+  },
+  {
+   "file": "pandas/io/formats/excel.py",
+   "line": 421,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.findall",
+   "pattern": "(?x)\n            (\n            \"(?:[^\"]|\\\\\")+\"\n            |\n            '(?:[^']|\\\\')+'\n            |\n            [^'\",]+\n            )(?=,|\\s*$)\n        ",
+   "test_dir": false
+  },
+  {
+   "file": "parsers/myparser.py",
+   "line": 147,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.finditer",
+   "pattern": "https://(www\\.)?trello.com/([a-zA-Z0-9\\-_\\.]+/?)*",
+   "test_dir": false
+  },
+  {
+   "file": "pip/_vendor/distlib/util.py",
+   "line": 717,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?P<name>([^\\[]\\S*))\n                      \\s*=\\s*(?P<callable>(\\w+)([:\\.]\\w+)*)\n                      \\s*(\\[\\s*(?P<flags>[\\w-]+(=\\w+)?(,\\s*\\w+(=\\w+)?)*)\\s*\\])?",
+   "test_dir": false
+  },
+  {
+   "file": "polars/io/database/_executor.py",
+   "line": 525,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.sub",
+   "pattern": "/\\*(.|[\\r\\n])*?\\*/",
+   "test_dir": false
+  },
+  {
+   "file": "prompt_toolkit/contrib/regular_languages/regex_parser.py",
+   "line": 148,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "^(\n        \\(\\?P\\<[a-zA-Z0-9_-]+\\>  | # Start of named group.\n        \\(\\?#[^)]*\\)             | # Comment\n        \\(\\?=                    | # Start of lookahe",
+   "test_dir": false
+  },
+  {
+   "file": "pygments/lexers/tnt.py",
+   "line": 52,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?:[0-9]+)(?:(?:, ?|,? and )(?:[0-9]+))*",
+   "test_dir": false
+  },
+  {
+   "file": "pythonwin/pywin/idle/PyParse.py",
+   "line": 54,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "\n    \\\"\"\" [^\"\\\\]* (?:\n                     (?: \\\\. | \"(?!\"\") )\n                     [^\"\\\\]*\n                 )*\n    (?: \\\"\"\" )?\n\n|   \" [^\"\\\\\\n]* (?: \\\\. [^\"\\\\\\n",
+   "test_dir": false
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 831,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "regex.match",
+   "pattern": "^((a)c|[ab])*",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 839,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "regex.match",
+   "pattern": "^((a)c|[ab])*?c",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 1410,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "regex.search",
+   "pattern": "(?:a+)+",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 1415,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "regex.search",
+   "pattern": "(?:a+){2,}",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 2517,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "regex.search",
+   "pattern": "(X.*?Y\\s*){3,}(X\\s*)+AB:",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 3091,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "regex.compile",
+   "pattern": "^((?>\\w+)|(?>\\s+))*$",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 3154,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "regex.search",
+   "pattern": "(a*)*",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 3155,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "regex.search",
+   "pattern": "(a*)*",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 3156,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "regex.search",
+   "pattern": "(a*)*",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 3224,
+   "rule": "REDOS002",
+   "why": "alternation with empty branch",
+   "api": "regex.search",
+   "pattern": "(a|)+",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 3227,
+   "rule": "REDOS002",
+   "why": "alternation with empty branch",
+   "api": "regex.search",
+   "pattern": "(a|)*\\d",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 3242,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "regex.search",
+   "pattern": "(q1|.)*(q2|.)*(x(a|bc)*y){2,}",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 4114,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "regex.match",
+   "pattern": "(?:\\s*\\w+'*)+",
+   "test_dir": true
+  },
+  {
+   "file": "regex/tests/test_regex.py",
+   "line": 4169,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "regex.fullmatch",
+   "pattern": "((\\d)*?)*?",
+   "test_dir": true
+  },
+  {
+   "file": "scapy/utils.py",
+   "line": 3902,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.match",
+   "pattern": "((?:.|\\n)*?)(\\n\\s*:(?:param|type|raises|return|rtype)(?:.|\\n)*)",
+   "test_dir": false
+  },
+  {
+   "file": "scapy/modules/ticketer.py",
+   "line": 1071,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.match",
+   "pattern": "S-(\\d+)-(\\d+)-?((?:\\d+-?)*)",
+   "test_dir": false
+  },
+  {
+   "file": "scripts/scan_packages.py",
+   "line": 1865,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.sub",
+   "pattern": "([A-Za-z0-9._-]+)\\s*(?:[><=!~]=?[^;#,\\s]*(?:\\s*,\\s*[><=!~]=?[^;#,\\s]*)*)?",
+   "test_dir": false
+  },
+  {
+   "file": "sqlalchemy/dialects/sqlite/base.py",
+   "line": 2417,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.match",
+   "pattern": "create table .*?\\((.*)\\)(?:\\s*,?\\s*(?:WITHOUT\\s+ROWID|STRICT))*$",
+   "test_dir": false
+  },
+  {
+   "file": "src/channels/feishu.py",
+   "line": 1030,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "((?:^[ \\t]*\\|.+\\|[ \\t]*\\n)(?:^[ \\t]*\\|[-:\\s|]+\\|[ \\t]*\\n)(?:^[ \\t]*\\|.+\\|[ \\t]*\\n?)+)",
+   "test_dir": false
+  },
+  {
+   "file": "src/channels/slack.py",
+   "line": 691,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?m)^\\|.*\\|$(?:\\n\\|[\\s:|-]*\\|$)(?:\\n\\|.*\\|$)*",
+   "test_dir": false
+  },
+  {
+   "file": "src/channels/websocket.py",
+   "line": 240,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^data:([^;,]+)(?:;[^,]*)*;base64,",
+   "test_dir": false
+  },
+  {
+   "file": "src/utils/media_decode.py",
+   "line": 15,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^data:([^;,]+)((?:;[^,]*)*);base64,(.*)$",
+   "test_dir": false
+  },
+  {
+   "file": "stem/version.py",
+   "line": 104,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(\\.[0-9]+)?(-\\S*)?(( \\(\\S*\\))*)$",
+   "test_dir": false
+  },
+  {
+   "file": "studio/backend/core/inference/tools.py",
+   "line": 2328,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "\\bmutation\\b\\s*\\w*\\s*(?:@\\w+(?:\\s*\\([^)]*\\))?\\s*)*[({]",
+   "test_dir": false
+  },
+  {
+   "file": "subbrute/subbrute.py",
+   "line": 359,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "((?<=[\\s])[a-zA-Z0-9_-]+\\.(?:[a-zA-Z0-9_-]+\\.?)+(?=[\\s]))",
+   "test_dir": false
+  },
+  {
+   "file": "subbrute/subbrute.py",
+   "line": 374,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "([a-zA-Z0-9_-]*\\.[a-zA-Z0-9_-]*\\.[a-zA-Z0-9_-]*)+",
+   "test_dir": false
+  },
+  {
+   "file": "tifffile/tifffile.py",
+   "line": 23998,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.sub",
+   "pattern": "(\\r\\n|\\r|\\n)+",
+   "test_dir": false
+  },
+  {
+   "file": "torch/testing/_internal/common_utils.py",
+   "line": 6070,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.sub",
+   "pattern": "( *)File \"([^\"]+)\", line \\d+, in (.+)\\n(\\1  .+\\n( +[~^]* *\\n)?)*",
+   "test_dir": true
+  },
+  {
+   "file": "torch/testing/_internal/common_utils.py",
+   "line": 6070,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.sub",
+   "pattern": "( *)File \"([^\"]+)\", line \\d+, in (.+)\\n(\\1  .+\\n( +[~^]* *\\n)?)*",
+   "test_dir": true
+  },
+  {
+   "file": "torch/testing/_internal/common_utils.py",
+   "line": 6098,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.sub",
+   "pattern": "(\\nStack variable source attribution:)\\n(?:.*\\n)*?\\n",
+   "test_dir": true
+  },
+  {
+   "file": "torch/_dynamo/test_minifier_common.py",
+   "line": 43,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.search",
+   "pattern": "class Repro\\(torch\\.nn\\.Module\\):\\s+([ ].*\\n| *\\n)+",
+   "test_dir": false
+  },
+  {
+   "file": "torch/_logging/_internal.py",
+   "line": 674,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "((\\+|-)?[\\w\\.]+,\\s*)*(\\+|-)?[\\w\\.]+?",
+   "test_dir": false
+  },
+  {
+   "file": "torchgen/utils.py",
+   "line": 181,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.sub",
+   "pattern": "\n                (\"\"\")\\n+             # match triple quotes\n                (\n                    (\\s*@.+\\n)*     # match decorators if any\n                    ",
+   "test_dir": false
+  },
+  {
+   "file": "traitlets/utils/text.py",
+   "line": 45,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "\\n(\\s*\\n)+",
+   "test_dir": false
+  },
+  {
+   "file": "transformers/testing_utils.py",
+   "line": 2868,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "\n        # Source consists of a PS1 line followed by zero or more PS2 lines.\n        (?P<source>\n            (?:^(?P<indent> [ ]*) >>>    .*)    # PS1 line\n    ",
+   "test_dir": false
+  },
+  {
+   "file": "transformers/models/colmodernvbert/processing_colmodernvbert.py",
+   "line": 157,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(\\n?<global-img>\\n?|<row_\\d+_col_\\d+>\\n?)+",
+   "test_dir": false
+  },
+  {
+   "file": "transformers/models/gpt_neox_japanese/tokenization_gpt_neox_japanese.py",
+   "line": 227,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "([12]\\d{3}[/\\-年])*(0?[1-9]|1[0-2])[/\\-月]((0?[1-9]|[12][0-9]|3[01])日?)*(\\d{1,2}|:|\\d{1,2}時|\\d{1,2}分|\\(日\\)|\\(月\\)|\\(火\\)|\\(水\\)|\\(木\\)|\\(金\\)|\\(土\\)|㈰|㈪|㈫|㈬|㈭|㈮|㈯)*",
+   "test_dir": false
+  },
+  {
+   "file": "transformers/models/gpt_neox_japanese/tokenization_gpt_neox_japanese.py",
+   "line": 230,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(明治|大正|昭和|平成|令和|㍾|㍽|㍼|㍻|\\u32ff)\\d{1,2}年(0?[1-9]|1[0-2])月(0?[1-9]|[12][0-9]|3[01])日(\\d{1,2}|:|\\d{1,2}時|\\d{1,2}分|\\(日\\)|\\(月\\)|\\(火\\)|\\(水\\)|\\(木\\)|\\(金\\)|\\(土\\)|㈰|㈪|㈫|㈬",
+   "test_dir": false
+  },
+  {
+   "file": "transformers/models/gpt_neox_japanese/tokenization_gpt_neox_japanese.py",
+   "line": 237,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?:\\d,\\d{3}|[\\d億])*+(?:\\d,\\d{3}|[\\d万])*+(?:\\d,\\d{3}|[\\d千])*+(?:千円|万円|千万円|円|千ドル|万ドル|千万ドル|ドル|千ユーロ|万ユーロ|千万ユーロ|ユーロ)+(?:\\(税込\\)|\\(税抜\\)|\\+tax)*",
+   "test_dir": false
+  },
+  {
+   "file": "transformers/models/gpt_neox_japanese/tokenization_gpt_neox_japanese.py",
+   "line": 245,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?:\\d,\\d{3}|[\\d億万千])*(?:千円|万円|千万円|円|千ドル|万ドル|千万ドル|ドル|千ユーロ|万ユーロ|千万ユーロ|ユーロ)+(?:\\(税込\\)|\\(税抜\\)|\\+tax)*",
+   "test_dir": false
+  },
+  {
+   "file": "transformers/models/idefics3/processing_idefics3.py",
+   "line": 128,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(\\n?<global-img>\\n?|<row_\\d+_col_\\d+>\\n?)+",
+   "test_dir": false
+  },
+  {
+   "file": "truffleHog/truffleHog.py",
+   "line": 106,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.sub",
+   "pattern": "((\\\\*\\r)?\\\\*\\n|(\\\\+r)?\\\\+n)+",
+   "test_dir": false
+  },
+  {
+   "file": "unsloth/models/rl_replacements.py",
+   "line": 2824,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?P<llm_block>^(?P<indent>[ \\t]*)self\\.llm\\s*=\\s*LLM\\s*\\(\\n(?:.*\\n)*?^(?P=indent)\\))",
+   "test_dir": false
+  },
+  {
+   "file": "unsloth/models/rl_replacements.py",
+   "line": 2853,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "^(?P<def_line>def sync_weights\\(self\\):\\n)(?P<body>(?:.*\\n)*)",
+   "test_dir": false
+  },
+  {
+   "file": "unsloth_zoo/compiler.py",
+   "line": 361,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.subn",
+   "pattern": "if[ \\t]+output_attentions[ \\t]*:[^\\n]*\\n(?:[ \\t]+[^\\n]+\\n)*?[ \\t]+return[ \\t]+super\\(\\)\\.forward\\([^)]*\\)",
+   "test_dir": false
+  },
+  {
+   "file": "unsloth_zoo/compiler.py",
+   "line": 2377,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.findall",
+   "pattern": "return[\\s]{1,}(?:([^\\,]{1,})\\,[\\s]{0,}){0,}([^\\s]{1,})",
+   "test_dir": false
+  },
+  {
+   "file": "werkzeug/debug/repr.py",
+   "line": 20,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?:\\r\\n|\\r|\\n){2,}",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/webvtt.py",
+   "line": 96,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?:\\r\\n|[\\r\\n])+",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/webvtt.py",
+   "line": 238,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n        STYLE[\\ \\t]*(?:\\r\\n|[\\r\\n])\n        ((?:(?!-->)[^\\r\\n])+(?:\\r\\n|[\\r\\n]))*\n        (?:\\r\\n|[\\r\\n])\n    ",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/webvtt.py",
+   "line": 238,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n        STYLE[\\ \\t]*(?:\\r\\n|[\\r\\n])\n        ((?:(?!-->)[^\\r\\n])+(?:\\r\\n|[\\r\\n]))*\n        (?:\\r\\n|[\\r\\n])\n    ",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/webvtt.py",
+   "line": 246,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n        REGION[\\ \\t]*\n        ((?:(?!-->)[^\\r\\n])+(?:\\r\\n|[\\r\\n]))*\n        (?:\\r\\n|[\\r\\n])\n    ",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/webvtt.py",
+   "line": 246,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n        REGION[\\ \\t]*\n        ((?:(?!-->)[^\\r\\n])+(?:\\r\\n|[\\r\\n]))*\n        (?:\\r\\n|[\\r\\n])\n    ",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/webvtt.py",
+   "line": 254,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n        NOTE(?:\\r\\n|[\\ \\t\\r\\n])\n        ((?:(?!-->)[^\\r\\n])+(?:\\r\\n|[\\r\\n]))*\n        (?:\\r\\n|[\\r\\n])\n    ",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/webvtt.py",
+   "line": 254,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.compile",
+   "pattern": "(?x)\n        NOTE(?:\\r\\n|[\\ \\t\\r\\n])\n        ((?:(?!-->)[^\\r\\n])+(?:\\r\\n|[\\r\\n]))*\n        (?:\\r\\n|[\\r\\n])\n    ",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/extractor/ign.py",
+   "line": 149,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.findall",
+   "pattern": "(?s)<section\\b[^>]+\\bclass\\s*=\\s*['\"](?:[\\w-]+\\s+)*?content-feed-grid(?!\\B|-)[^>]+>(.+?)</section[^>]*>",
+   "test_dir": false
+  },
+  {
+   "file": "yt_dlp/utils/_utils.py",
+   "line": 2767,
+   "rule": "REDOS001",
+   "why": "nested quantifier overlap",
+   "api": "re.sub",
+   "pattern": "(?sx)^\n            (?:window\\.)?(?P<func_name>[a-zA-Z0-9_.$]*)\n            (?:\\s*&&\\s*(?P=func_name))?\n            \\s*\\(\\s*(?P<callback_data>.*)\\);?\n           ",
+   "test_dir": false
+  },
+  {
+   "file": "_pytest/mark/expression.py",
+   "line": 113,
+   "rule": "REDOS002",
+   "why": "alternation overlap",
+   "api": "re.match",
+   "pattern": "(:?\\w|:|\\+|-|\\.|\\[|\\]|\\\\|/)+",
+   "test_dir": false
+  }
+ ]
+}

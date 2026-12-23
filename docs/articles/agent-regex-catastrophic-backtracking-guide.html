@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>末尾多一个 $，49 个字符从 0.004ms 变成 703ms：Agent 写校验正则前先过四道尺</title>
+    <meta name="description" content="2026-12-21 本机实测（Windows 11 10.0.28000 + CPython 3.11.15 的 stdlib re，对照 regex 2026.7.10，数字全部原样输出，工具 tools/redos/redos_probe.py selftest 25/25）：①四道尺缺一条就不可复算：结构扫描只出候选、factor_per_char 定级（>1.5 EXPONENTIAL）、起点字母表决定这次测量算不算数、子进程超时兜底。②倍率实测：^(a+)+$ 每字符 ×1.950（n=14 0.3ms→n=24 318.5ms），^(a+a+)+$ ×1.999，^(\w+\s?)*$ ×1.959，^(a|aa)+$ ×1.626（≈φ=1.618，分解方式是斐波那契）；而 ^(a++)+b$ 与 ^(?>a+)+b$ 全程 0.0ms。③扫 60,235 个 .py（60,145 可解析、10,483 个字符串字面量模式）得 99 条候选 REDOS001 55/REDOS002 44，56 文件 80 种模式、42 个包（yt_dlp 9/transformers 7/nltk 6/IPython 5/markdown 5）；--skip-tests 后 53,622 文件 82 条（测试目录占 17 条，regex 自带测试 14 条）；覆盖率只有 77.0%（10,463/13,591 调用是字面量，23.0% 看不见）。④抽查 7 条只有 1 条真指数：dnsrecon __main__.py:1485 的 ^([a-z]+,?)+$ 倍率 2.019、n=26 跑 1868.8ms；html5lib/mintbase/asn1crypto/yt_dlp webvtt/本仓库 deai_lint 六条全 LINEAR（换模板输入重测仍线性）。⑤锚点是点火装置：同一个 (?:
+|\r|\n)+ 不加 $ 恒 0.004ms，加 $ 后 49 字符 703.496ms、57 字符 TIMEOUT；语料里 99 条只有 13 条以 $ 收尾。⑥换引擎不是万能药：regex 把 ^([a-z]+,?)+$ 从 1829.3→0.3ms 却把 (?:
+|\r|\n)+$ 从 627.8→1732.3ms（慢 2.8×），真正买到的是 timeout=。⑦超时只能靠子进程：^(a+)+$ n=30 时 thread join(1.0) 实测 20.08s 才返回（GIL 不放开），run_isolated 三次均在 1.02s 内 kill；本机无 SIGALRM。⑧十二条落地规矩与边界声明。">
+    <meta name="keywords" content="ReDoS,灾难性回溯,catastrophic backtracking,正则回溯,regex backtracking,嵌套量词,nested quantifier,交替重叠,alternation overlap,REDOS001,REDOS002,指数级正则,正则拒绝服务,输入校验正则,email 正则,正则超时,regex timeout,原子组,atomic group,占有量词,possessive quantifier,a++,?>...,Python 3.11 正则,regex 模块,regex.DEFAULT_VERSION,re.compile,re.match 卡死,GIL,线程超时无效,threading join 超时,signal.SIGALRM,Windows 无 SIGALRM,子进程隔离,subprocess timeout,回溯爆炸,输入长度上限,正则审计,正则静态扫描,AST 正则扫描,factor_per_char,增长倍率,锚点 $,fullmatch,first_cs overlap,正则改写">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-regex-catastrophic-backtracking-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>末尾多一个 <code>$</code>，49 个字符从 0.004ms 变成 703ms：Agent 写校验正则前先过四道尺</h1>
+<p>一个 Agent 要给"用户输入"写个格式校验，很顺手地写了：</p>
+<pre><code class="language-python">EMAIL = re.compile(r&quot;^\w+(\.\w+)*@\w+(\.\w+)*$&quot;)
+</code></pre>
+<p>或者更朴素一点的合规检查：</p>
+<pre><code class="language-python">DATE = re.compile(r&quot;^(\d+[-/]?)+$&quot;)
+</code></pre>
+<p>这两条正则都"能跑"：测 10 个用例全对，单元测试全绿，代码审查挑不出毛病。而它们各自都藏着一个<strong>在输入里多打几个字符就跑不完</strong>的路径——前者 <code>\w+(\.\w+)*</code> 在"点号由哪一层吃"上存在歧义，后者 <code>(\d+[-/]?)+</code> 让 <code>\d+</code> 可以在组内切分成任意份，n 个字符有 $2^{n-1}$ 种切法。</p>
+<p>本机实测：<code>^([a-z]+,?)+$</code> 对着 26 个字符的 <code>aaaa…!</code>，<code>re.match</code> 跑 <strong>1868.8ms</strong>；每多一个字符，耗时 ×<strong>2.019</strong>。一条正则就能让一个 HTTP worker 单线程卡死。</p>
+<p>下面是 2026-12-21 在本机真跑出来的读数，工具 <code>tools/redos/redos_probe.py</code> 可重跑复算，<code>selftest</code> <strong>25/25</strong> 通过。扫描面是 hermes 的 venv（第三方库）：<strong>60,235 个 <code>.py</code> 文件</strong>，翻出 <strong>99 条</strong>结构候选，<strong>实测只有 1 条</strong>是真指数级。</p>
+<p>环境：Windows 11 <code>10.0.28000</code>，CPython 3.11.15（被测的 stdlib <code>re</code>）与 3.14.9（跑扫描）；venv 里 <code>regex 2026.7.10</code> 在场。</p>
+<h2>一、四道尺：缺一条，结论就不可复算</h2>
+<p>"这个正则会不会回溯爆炸"这句话，只有在四件东西都写死的时候才是一个<strong>读数</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>尺</th>
+<th>量什么</th>
+<th>本工具的形态</th>
+<th>缺了它会怎样</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>①结构</td>
+<td>有没有"量词套量词"或"分支重叠"的<strong>候选</strong></td>
+<td><code>scan</code>：<code>REDOS001</code>（nested quantifier overlap）/ <code>REDOS002</code>（alternation overlap、alternation with empty branch）</td>
+<td>只有结构 = 只会报候选，不会定级</td>
+</tr>
+<tr>
+<td>②增长倍率</td>
+<td>每加 1 个字符耗时乘多少</td>
+<td><code>probe</code>：<code>factor_per_char</code>，<code>&gt;1.5</code> 判 <code>EXPONENTIAL</code>，<code>&gt;1.15</code> 判 <code>POLYNOMIAL</code>，否则 <code>LINEAR</code></td>
+<td>只测"一次跑多久"会被机器速度骗</td>
+</tr>
+<tr>
+<td>③起点字母表</td>
+<td>用什么字符喂、什么模板排</td>
+<td><code>probe</code> 固定喂 <code>"a"*n + "!"</code>；要别的模板得自己写</td>
+<td>喂错字母表 → 危险模式测出来是 LINEAR（假绿）</td>
+</tr>
+<tr>
+<td>④超时隔离</td>
+<td>控制不住的那次怎么终止</td>
+<td><code>run_isolated</code>：<code>subprocess</code> + <code>timeout</code>，超时返回 <code>None</code></td>
+<td>没有它，测到 n=30 时你自己的探针就挂在那儿 20 秒</td>
+</tr>
+</tbody>
+</table>
+<p>第②③条最容易被跳过：<strong>结构是候选，倍率才是定级，字母表决定这次测量算不算数</strong>。下面每一节都给数字，并且说明用的是哪把尺。</p>
+<h2>二、尺②实测：同一把尺，量出三类增长</h2>
+<p><code>bench</code> 子命令（15 组模式 × 6 个长度，子进程隔离，单位毫秒）：</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>n=14</th>
+<th>16</th>
+<th>18</th>
+<th>20</th>
+<th>22</th>
+<th>24</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>嵌套 <code>^(a+)+$</code></td>
+<td>0.3</td>
+<td>1.4</td>
+<td>5.2</td>
+<td>21.4</td>
+<td>78.5</td>
+<td>318.5</td>
+</tr>
+<tr>
+<td>嵌套 <code>^(a*)*b</code></td>
+<td>0.4</td>
+<td>1.7</td>
+<td>6.8</td>
+<td>27.5</td>
+<td>109.3</td>
+<td>436.3</td>
+</tr>
+<tr>
+<td>嵌套 <code>^(a+)+b</code></td>
+<td>0.3</td>
+<td>1.1</td>
+<td>4.5</td>
+<td>18.2</td>
+<td>78.2</td>
+<td>293.4</td>
+</tr>
+<tr>
+<td>兄弟 <code>^(a+a+)+$</code></td>
+<td>0.2</td>
+<td>—</td>
+<td>3.3</td>
+<td>—</td>
+<td>52.7</td>
+<td>211.8</td>
+</tr>
+<tr>
+<td>单词 <code>^(\w+\s?)*$</code></td>
+<td>0.6</td>
+<td>2.6</td>
+<td>9.9</td>
+<td>41.0</td>
+<td>158.0</td>
+<td>650.0</td>
+</tr>
+<tr>
+<td>分支重叠 <code>^(a\|aa)+$</code></td>
+<td>0.0</td>
+<td>0.1</td>
+<td>0.2</td>
+<td>0.6</td>
+<td>1.4</td>
+<td>3.8</td>
+</tr>
+<tr>
+<td>邮箱式校验器</td>
+<td>—</td>
+<td>—</td>
+<td>—</td>
+<td>72.5</td>
+<td>296.9</td>
+<td><strong>1284.8</strong></td>
+</tr>
+<tr>
+<td><strong>占有量词</strong> <code>^(a++)+b$</code></td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+</tr>
+<tr>
+<td><strong>原子组</strong> <code>^(?&gt;a+)+b$</code></td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+</tr>
+<tr>
+<td>对照 <code>^a+$</code></td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+</tr>
+<tr>
+<td>对照 有界 IP</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+</tr>
+<tr>
+<td>对照 嵌套但不相交 <code>^(a+b)+$</code></td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+</tr>
+<tr>
+<td>对照 内层有界 <code>^(a{1,2})+$</code></td>
+<td>0.1</td>
+<td>0.2</td>
+<td>—</td>
+<td>—</td>
+<td>1.4</td>
+<td>3.8</td>
+</tr>
+<tr>
+<td>对照 逗号分隔 <code>^([^,]+,\s*)*$</code></td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+<td>0.0</td>
+</tr>
+</tbody>
+</table>
+<p>（<code>(.*,)*x$</code> 因为串本身短只测到 n=16：0.0 → 0.0 → 0.1 → 0.3 → 1.3。邮箱式校验器 n=26 直接 <strong>TIMEOUT</strong>——4 秒超时外没回来。）</p>
+<p>拿 <code>probe</code> 换算成"每个字符乘多少"：</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>factor_per_char</th>
+<th>判定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>^(a+)+$</code></td>
+<td>1.950</td>
+<td>EXPONENTIAL</td>
+</tr>
+<tr>
+<td><code>^(a+a+)+$</code></td>
+<td>1.999</td>
+<td>EXPONENTIAL</td>
+</tr>
+<tr>
+<td><code>^(\w+\s?)*$</code></td>
+<td>1.959</td>
+<td>EXPONENTIAL</td>
+</tr>
+<tr>
+<td><code>^(a\|aa)+$</code></td>
+<td><strong>1.626</strong></td>
+<td>EXPONENTIAL</td>
+</tr>
+</tbody>
+</table>
+<p>1.626 这个数不是随机：<code>(a|aa)+</code> 对长度 n 的匹配方式数是<strong>斐波那契数列</strong>，相邻两项之比趋向 φ = 1.618。<strong>同一个模式，换成整数 <code>\d</code>、换成字符集，倍率会变，但"指数"这件事不变。</strong></p>
+<p>三条读法：</p>
+<ol>
+<li><strong>别用"一次跑多久"判危险。</strong> n=14 的 <code>^(a+)+$</code> 只有 0.3ms，任何"跑一下不卡"的测试都判它安全；要的是<strong>倍率</strong>。</li>
+<li><strong>内层有界就安全</strong>：<code>^(a{1,2})+$</code> 到 n=24 只 3.8ms（增长但远小于指数）；<strong>内层不相交也安全</strong>：<code>^(a+b)+$</code> 全程 0.0ms（<code>a</code> 与 <code>b</code> 不重叠，回溯只有一条路）。</li>
+<li><strong>两条 3.11+ 的语法糖直接消灭回溯</strong>：<code>a++</code>、<code>(?&gt;...)</code> 在同一批输入上 0.0ms。这是改写法里最便宜的一种。</li>
+</ol>
+<h2>三、尺①实测：60,235 个文件里的 99 条候选</h2>
+<p><code>scan</code>（AST 取 <code>re.*</code>/<code>regex.*</code> 调用且首参是字符串字面量；<code>--skip-tests</code> 跳过 tests/test/testing 目录）：</p>
+<table>
+<thead>
+<tr>
+<th>读数</th>
+<th>值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文件</td>
+<td><strong>60,235</strong>（<code>.py</code>）</td>
+</tr>
+<tr>
+<td>可解析</td>
+<td><strong>60,145</strong>（90 个 <code>ast.parse</code> 失败，静默跳过）</td>
+</tr>
+<tr>
+<td>字面量模式</td>
+<td><strong>10,483</strong></td>
+</tr>
+<tr>
+<td><code>REDOS001</code> / <code>REDOS002</code></td>
+<td><strong>55 / 44</strong>（共 99 条）</td>
+</tr>
+<tr>
+<td>去重后文件 / 模式</td>
+<td>56 个文件 / 80 种模式</td>
+</tr>
+<tr>
+<td>落在 test 目录</td>
+<td><strong>17 条</strong>（其中 <code>regex</code> 自带的 <code>tests/test_regex.py</code> 占 14 条）</td>
+</tr>
+<tr>
+<td><code>--skip-tests</code> 后</td>
+<td>53,622 文件 / 8,639 模式 / <strong>82 条</strong></td>
+</tr>
+<tr>
+<td>耗时</td>
+<td>90s（全量）/ 73s（skip-tests）</td>
+</tr>
+</tbody>
+</table>
+<p>按包分布（去掉 test 目录后，42 个包）：<code>yt_dlp</code> 9、<code>transformers</code> 7、<code>nltk</code> 6、<code>IPython</code> 5、<code>markdown</code> 5、<code>crawl4ai</code> 4、<code>src</code> 4、<code>html5lib</code> 2、<code>makefun</code> 2、<code>scapy</code> 2、<code>subbrute</code> 2、<code>torch</code> 2。</p>
+<p><strong>覆盖率这件事必须一起报</strong>，否则 99 这个数没有分母。另跑一个只数调用点的脚本：</p>
+<table>
+<thead>
+<tr>
+<th>读数</th>
+<th>值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>re.*</code> 调用总数</td>
+<td><strong>13,591</strong></td>
+</tr>
+<tr>
+<td>首参是字符串字面量</td>
+<td><strong>10,463（77.0%）</strong></td>
+</tr>
+<tr>
+<td>首参不是字面量（变量、拼接、f-string）</td>
+<td><strong>3,128（23.0%）</strong></td>
+</tr>
+</tbody>
+</table>
+<p>也就是说<strong>接近四分之一的正则，静态扫描根本看不见</strong>。<code>scan</code> 记的 10,483 比 10,463 多 20 条，差额来自 <code>re.compile(p).match(s)</code> 这种链式写法被记了两次（内层 compile 一次、外层 <code>.match(compiled)</code> 一次）——同一模式计两遍，是"记账粒度"的问题不是漏洞数的问题。</p>
+<p>另外一个不该被忽略的结构读数：99 条里<strong>只有 13 条以 <code>$</code> 收尾</strong>（9 条两头都锚），<strong>86 条没有结尾锚</strong>。这在第四节之后会变成一个专门的判据。</p>
+<p>本仓库自己也在扫描范围里：57 个文件、105 个模式、<strong>1 条</strong>候选——<code>tools/deai_lint.py:142</code> 的 <code>MD_MARK</code>（剥 Markdown 记号的 <code>^(?:\s*#{1,6}\s+|&gt;\s*|…)+</code>），被判 <code>REDOS002</code>。实测 <code>factor_per_char = 1.047</code>、n=14..30 全部 ~0.002ms，<strong>LINEAR</strong>。这是我自己的假阳性，写在这里而不是删掉。</p>
+<h2>四、把 7 条候选挨个测：1 条真指数，6 条线性</h2>
+<p><code>probe</code> 逐条测（字号固定、子进程隔离、同一套阈值）：</p>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>模式（截断）</th>
+<th>factor_per_char</th>
+<th>实测判定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dnsrecon/__main__.py:1485</code></td>
+<td><code>^([a-z]+,?)+$</code></td>
+<td><strong>2.019</strong></td>
+<td><strong>EXPONENTIAL</strong>：n=14 0.48ms → n=26 <strong>1868.8ms</strong></td>
+</tr>
+<tr>
+<td><code>html5lib/filters/sanitizer.py:896</code></td>
+<td><code>^\s*([-\w]+\s*:[^:;]*(;\s*\|$))*$</code></td>
+<td>1.021</td>
+<td>LINEAR</td>
+</tr>
+<tr>
+<td><code>langchain_community/…/mintbase.py:123</code></td>
+<td><code>^(([a-z\d]+[\-_])*[a-z\d]+\.)*…$</code></td>
+<td>0.984</td>
+<td>LINEAR</td>
+</tr>
+<tr>
+<td><code>asn1crypto/x509.py:2748</code></td>
+<td><code>^(\*\.)?(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$</code></td>
+<td>1.083</td>
+<td>LINEAR</td>
+</tr>
+<tr>
+<td><code>yt_dlp/webvtt.py:238 / 246 / 254</code></td>
+<td><code>(?x) STYLE…((?:(?!--&gt;)[^\r\n])+(?:\r\n\|[\r\n]))*</code></td>
+<td>1.000</td>
+<td>LINEAR</td>
+</tr>
+<tr>
+<td><code>tools/deai_lint.py:142</code>（本仓库）</td>
+<td><code>^(?:\s*#{1,6}\s+\|&gt;\s*\|…)+</code></td>
+<td>1.047</td>
+<td>LINEAR</td>
+</tr>
+</tbody>
+</table>
+<p><strong>7 条里 1 条真的会炸</strong>（<code>dnsrecon</code> 那条第 2.019 倍/字符，n=26 一个 26 字符的输入 1.87 秒），其余 6 条按结构规则都"命中"，实测全是线性。</p>
+<p>为什么？三条原因，覆盖了 001 类假阳性的绝大多数：</p>
+<ul>
+<li><strong>内层有界 / 不相交</strong>：<code>asn1crypto</code> 的域名模式里嵌套那层靠 <code>.</code> 分隔，点号不是 <code>[a-zA-Z0-9]</code> 也不是 <code>[\-]</code>，所以每一段的边界是<strong>被强制</strong>的，回溯只有一条路。</li>
+<li><strong>否定字符集切断了歧义</strong>：<code>yt_dlp</code> 的 <code>(?:(?!--&gt;)[^\r\n])+</code> 里 <code>+</code> 吃的东西不含换行，外层每轮又必须吃一个换行——循环次数是<strong>确定的</strong>。</li>
+<li><strong>可选分支被锚死</strong>：<code>html5lib</code> 的 <code>(;\s*|$)</code> 里那个"空分支"其实是 <code>$</code>（零宽锚点），<strong>不是"可以在任意位置匹配空串"的分支</strong>；规则里"alternation with empty branch"这一条把它当空串处理了——这是本工具最需要改的一处规则精度问题（语料里 44 条 <code>REDOS002</code> 大部分是这个形状）。</li>
+</ul>
+<h2>五、尺③：探针的字母表，和"锚才是点火装置"</h2>
+<p><code>probe</code> 喂的输入永远是 <code>"a"*n + "!"</code>。对上面那 6 条来说，这个字母表有个硬伤：<strong>触发串里必须带 <code>:</code>、<code>-</code>、<code>.</code> 或 <code>STYLE\n</code> 才能进到回溯路径</strong>，喂一长串 <code>a</code> 根本进不去——它们会"秒失败"，看起来就是 LINEAR。</p>
+<p>所以我另写模板输入重测了一遍（同一套子进程隔离）：</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>模板输入</th>
+<th>n=4..32 全段读数</th>
+<th>判定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>html5lib</code> 896</td>
+<td><code>"a:a;"*n + "x"</code> 与 <code>"a:"*n + "x"</code></td>
+<td>0.003–0.011ms</td>
+<td>LINEAR</td>
+</tr>
+<tr>
+<td><code>mintbase</code> 123</td>
+<td><code>"a-"*n + "!"</code></td>
+<td>0.007–0.009ms</td>
+<td>LINEAR</td>
+</tr>
+<tr>
+<td><code>asn1crypto</code> 2748</td>
+<td><code>"a."*n + "!"</code></td>
+<td>0.002–0.007ms</td>
+<td>LINEAR</td>
+</tr>
+<tr>
+<td><code>yt_dlp</code> webvtt 238/246/254</td>
+<td><code>"STYLE\n" + "a\n"*n + "x"</code>（REGION/NOTE 同理）</td>
+<td>0.003–0.012ms</td>
+<td>LINEAR</td>
+</tr>
+</tbody>
+</table>
+<p>结论不是"换个输入就炸了"，而是：<strong>这 6 条换成正确字母表之后仍然线性</strong>——它们是真的不炸，不是没测到。这一步很关键：<strong>"因为没喂对字母表所以安全"和"真的安全"读数一样，都是 LINEAR，只有换字母表重测才能把两者分开。</strong></p>
+<p>但同一个实验里还有一条反例，把「结构」和「可触发」的关系钉死了：</p>
+<pre><code class="language-python"># 语料里有 3 处这个形状（tifffile re.sub、werkzeug {2,}、yt_dlp (?:\r\n|[\r\n])+），都是「不锚」
+(?:\r\n|\r|\n)+
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>输入（<code>\r\n</code> 重复 n 次，末尾加 <code>!</code>）</th>
+<th>n=4（9 字符）</th>
+<th>8</th>
+<th>12</th>
+<th>16</th>
+<th>20</th>
+<th>24（49 字符）</th>
+<th>28（57 字符）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>不加 <code>$</code></strong>：<code>(?:\r\n\|\r\|\n)+</code></td>
+<td>0.002</td>
+<td>0.004</td>
+<td>0.004</td>
+<td>0.004</td>
+<td>0.004</td>
+<td><strong>0.004</strong></td>
+<td>0.004</td>
+</tr>
+<tr>
+<td><strong>加 <code>$</code></strong>：<code>(?:\r\n\|\r\|\n)+$</code></td>
+<td>0.006</td>
+<td>0.025</td>
+<td>0.191</td>
+<td>2.873</td>
+<td>44.544</td>
+<td><strong>703.496</strong></td>
+<td><strong>TIMEOUT</strong></td>
+</tr>
+</tbody>
+</table>
+<p>同一个模式，只差结尾那个 <code>$</code>：49 个字符 <strong>0.004ms vs 703.496ms</strong>，差 <strong>17.6 万倍</strong>；再长 8 个字符，加了 <code>$</code> 的那条已经跑不完了。</p>
+<p>机制很直白：<code>re.sub</code> / <code>re.search</code> 里不带锚的模式在<strong>第一处</strong>就匹配成功并返回，不需要"穷举所有可能再回头"；一旦要求匹配到字符串结尾（<code>$</code>）而结尾那个字符不匹配，引擎就得<strong>把所有切分方式试完</strong>才能宣布失败。<strong>回溯爆炸只发生在"失败"的那条路径上</strong>——这也解释了语料里 86/99 条没有结尾锚：它们按 <code>re.sub</code>/<code>re.search</code> 的用法，多数在第一处就返回了。</p>
+<p>所以第三节那个"只有 13 条以 <code>$</code> 收尾"的读数不是无关细节：<strong>它是这条判据的现场应用——锚（以及 <code>fullmatch</code>、<code>match</code> 要求整串）决定这个形状有没有机会回溯到全局失败。</strong> 扫描器只看到括号里那层，看不到锚，也看不到调用点，所以它只能报候选。</p>
+<h2>六、换引擎不是万能药（这条要专门说，很多人以为换个库就完了）</h2>
+<p><code>engines</code> 子命令（venv 里的 <code>regex 2026.7.10</code>，同一输入同一次编译）：</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>n</th>
+<th>stdlib <code>re</code></th>
+<th><code>regex</code></th>
+<th><code>regex(..., timeout=0.2)</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>^([a-z]+,?)+$</code></td>
+<td>26</td>
+<td><strong>1829.3ms</strong></td>
+<td>0.3ms</td>
+<td>0.0ms</td>
+</tr>
+<tr>
+<td><code>^(a+)+$</code></td>
+<td>26</td>
+<td>1219.0ms</td>
+<td>0.3ms</td>
+<td>0.0ms</td>
+</tr>
+<tr>
+<td><code>^(a\|aa)+$</code></td>
+<td>26</td>
+<td>11.9ms</td>
+<td>31.8ms</td>
+<td>29.5ms</td>
+</tr>
+<tr>
+<td><code>(?:\r\n\|\r\|\n)+$</code></td>
+<td>24</td>
+<td>627.8ms</td>
+<td><strong>1732.3ms</strong></td>
+<td><strong>TimeoutError</strong></td>
+</tr>
+</tbody>
+</table>
+<p>同一次 <code>engines</code> 里另外几条（n=40 固定 200ms 上限）：<code>^(a++)+b$</code> → 0.09ms，<code>^(?&gt;a+)+b$</code> → 0.03ms；<code>^(a|aa)+$</code> 的 <code>regex</code> 侧在 n=40 会抛 <code>TimeoutError@200ms</code>，而 stdlib <code>re</code> 侧同一批输入是慢到跑不完。</p>
+<p>读法：</p>
+<ol>
+<li><strong><code>regex</code> 不是"更快的 re"，它换了部分形状的优化路径</strong>：嵌套量词那两条从 1219ms → 0.3ms（6 个数量级），但换行那条反而从 627.8 → 1732.3ms（<strong>慢 2.8 倍</strong>），分支重叠那条 11.9 → 31.8ms（慢 2.7 倍）。指望"换库就安全"会在这些形状上翻车。</li>
+<li><strong>它真正买到的是 <code>timeout=</code> 参数</strong>——正则层面可以抛 <code>TimeoutError</code> 而不用杀进程。这是 <code>re</code> 没有的能力。</li>
+<li><strong>两边都没有"自动消除回溯"</strong>：要么改写模式（原子组/占有量词，或者结构上消歧），要么给超时。</li>
+</ol>
+<h2>七、尺④实测：超时只能靠子进程，线程那套在这里是假的</h2>
+<p>"给正则加个 20 行超时"通常是这么写的：<code>threading.Thread</code> 跑 <code>re.match</code>，主线程 <code>join(timeout=1)</code>。实测（<code>^(a+)+$</code>，n=30，主线程打印 <code>join(1.0)</code> 返回时的墙钟）：</p>
+<table>
+<thead>
+<tr>
+<th>输入长度</th>
+<th><code>re.match</code> 实际耗时</th>
+<th><code>join(timeout=1.0)</code> 何时返回</th>
+<th>线程还活着吗</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>n=26</td>
+<td>1.273s</td>
+<td>1.274s（"超时"没生效）</td>
+<td>已结束</td>
+</tr>
+<tr>
+<td>n=30</td>
+<td><strong>20.079s</strong></td>
+<td><strong>20.080s</strong></td>
+<td>已结束</td>
+</tr>
+</tbody>
+</table>
+<p><code>join(timeout=1.0)</code> 在 20.08 秒才返回，<code>is_alive()</code> 还是 False —— 因为 <code>re</code> 在 C 里跑，<strong>全程握着 GIL</strong>，主线程根本没有机会执行"超时到了"的判断。线程超时对正则回溯完全无效。</p>
+<p>换成子进程（<code>run_isolated(timeout=...)</code>，工具内部就是 <code>subprocess.run(..., timeout=...)</code> + 杀进程）：</p>
+<table>
+<thead>
+<tr>
+<th>n</th>
+<th>返回</th>
+<th>墙钟</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>26</td>
+<td><code>None</code></td>
+<td>1.02s</td>
+</tr>
+<tr>
+<td>30</td>
+<td><code>None</code></td>
+<td>1.02s</td>
+</tr>
+<tr>
+<td>34</td>
+<td><code>None</code></td>
+<td>1.01s</td>
+</tr>
+</tbody>
+</table>
+<p>另外本机 <code>signal.SIGALRM</code> 不可用（Windows 没有这个信号，<code>engines</code> 输出 <code>signal.SIGALRM 可用: False</code>）。即使在 POSIX 上，Python 的信号处理也是在字节码之间执行的，<code>re</code> 在 C 循环里同样不会给 Python 留出手；"signal.alarm 打断回溯"这个说法我<strong>没能在本机验证</strong>，不能当结论。</p>
+<p>可复算的落点是这么一条：<strong>要打断一个可能指数级的正则，必须有进程边界或引擎自带的 timeout；同进程的线程/信号超时在实测里都没有生效。</strong></p>
+<h2>八、正则校验的十二条落地规矩</h2>
+<ol>
+<li><strong>校验入口（<code>^…$</code> / <code>fullmatch</code>）的正则，一律做倍率测量再定级</strong>。结构扫描只产候选：本机 60,235 文件翻出 99 条候选，抽查 7 条只有 1 条指数级。把候选当漏洞清单就等于 6/7 的误报税。</li>
+<li><strong>量具的写法要固定</strong>：<code>factor_per_char</code> 用最后两个非超时点算 <code>(m2/m1)**(1/(n2−n1))</code>，阈值 1.15/1.5。低于 1ms 的点噪声大，不要拿 n=10 的读数下结论。</li>
+<li><strong>别在量词里套量词或可选</strong>：<code>(a+)+</code>、<code>(\w+\s?)*</code>、<code>([a-z]+,?)+</code>、<code>(\d+[-/]?)+</code>、<code>(a|aa)+</code> 全是同一类。要"一段段同类"就写成分隔符驱动的 <code>[^,]+(?:,[^,]+)*</code>，或者用否定字符集把每段边界钉死。</li>
+<li><strong>输入长度先在入口剪断</strong>：<code>len(s) &gt; 64</code>（或业务上限）直接拒。26 个字符就能跑 1.87 秒；不设上限的正则校验器等于把 CPU 交给调用方。</li>
+<li><strong>能改写就改写</strong>：<code>(?&gt;a+)+b</code>、<code>(a++)+b</code> 在同一输入上 0.03–0.09ms（3.11+ 语法）；本机 <code>^(a{1,2})+$</code> 也比无界内层小两个数量级。</li>
+<li><strong><code>regex</code> 模块不是替换方案</strong>：它把两条从秒级降到 0.3ms，把另两条<strong>变慢 2.7–2.8 倍</strong>。要换，就换它自带 <code>timeout=</code> 的这条能力，而不是指望"更快"。</li>
+<li><strong>超时别写在线程里</strong>：<code>join(1.0)</code> 实测等到了 20.08 秒（GIL）。必须子进程（<code>subprocess.run(timeout=)</code>）或者引擎 <code>timeout=</code>。</li>
+<li><strong>扫描要报分母</strong>：<code>files / parsed / patterns / findings</code> 四个数一起给，本次 60,235 / 60,145 / 10,483 / 99。只报 99 说不清"扫了多少"。</li>
+<li><strong>知道静态扫描的盲区</strong>：只认 <code>re.*</code> 的字符串字面量，本次覆盖率 77.0%（10,463/13,591），<strong>23.0% 的调用看不见</strong>。想把覆盖面拉满，就得把编译入口收拢到常量表里。</li>
+<li><strong>测试目录单独统计</strong>：99 条里 17 条在 test 目录（<code>regex</code> 自带测试占 14 条）。带 <code>--skip-tests</code> 才是生产面：53,622 文件 / 82 条。</li>
+<li><strong>有锚的先测，没锚的也测</strong>：本机只 13/99 以 <code>$</code> 收尾，但仅靠"有没有锚"不能定级——它只是决定这条有没有机会回溯到全局失败。同一个 <code>(?:\r\n|\r|\n)+</code>，加锚 703.496ms / 不加锚 0.004ms。</li>
+<li><strong>零输入不是干净输入</strong>：扫一个没 <code>.py</code> 的目录返回 <code>exit 3</code>（<code>NO_INPUT</code>），不要让它和"扫完没发现"共用一个退出码。</li>
+</ol>
+<h2>九、可复跑与边界声明</h2>
+<pre><code class="language-bash">python tools/redos/redos_probe.py selftest                 # 25/25 断言，退出码 0
+python tools/redos/redos_probe.py bench                    # 16 组模式 × 6 长度，子进程隔离
+python tools/redos/redos_probe.py engines                  # re vs regex vs 原子组/占有量词
+python tools/redos/redos_probe.py probe &quot;^([a-z]+,?)+$&quot;    # 倍率 + 判定
+python tools/redos/redos_probe.py scan &lt;path&gt; [--json f] [--skip-tests]
+python tools/redos/redos_probe.py all                      # bench + engines + 扫本仓库
+</code></pre>
+<p>退出码：<code>0</code> 正常 / <code>1</code> selftest 失败 / <code>2</code> 未知子命令或参数错 / <code>3</code> 零输入（没扫到任何 <code>.py</code>）。<br />
+纯标准库（<code>regex</code> 对照是可选依赖，缺了就跳过对照那一半并打印“regex 模块: 无”）。本次 99 条发现的完整台账（含路径、行号、规则、截断到 160 字符的模式、是否在 test 目录、7 条实测倍率、引擎对照表）在 <code>tools/redos/results/redos_scan_venv_20261221.json</code>。</p>
+<p>边界（以下都不是读数）：</p>
+<ul>
+<li>读数属<strong>本机本次</strong>：Windows 11 <code>10.0.28000</code>、CPython 3.11.15 的 stdlib <code>re</code> 与 <code>regex 2026.7.10</code>。换 Python 小版本（正则引擎做过回溯相关改动）、换机器速度，倍率列与毫秒列都要重跑。</li>
+<li><code>probe</code> 的字母表固定是 <code>"a"*n + "!"</code>；我另测的四个模板（<code>a:a;</code>、<code>a-</code>、<code>a.</code>、<code>STYLE\n</code>）也是我选的。<strong>没有</strong>穷举字母表——"这组输入下不炸"不等于"任何输入都不炸"。</li>
+<li>只测了 <code>re</code> 和 <code>regex</code>；没测 PCRE2、Oniguruma、JavaScript V8、Go <code>regexp</code> 的全套对照（只对 <code>re</code> 与 <code>regex</code> 做了同输入对照）。</li>
+<li>Windows 没有 <code>SIGALRM</code>，所以"POSIX 下 <code>signal.alarm</code> 能否打断 C 层回溯"<strong>未验证</strong>，文中没把它当结论。</li>
+<li>语料是第三方库的源码（hermes venv），不是生产服务的真实输入；99 条里除 <code>dnsrecon</code> 的 CLI 参数外，<strong>没有做攻击可达性分析</strong>——哪个模式真的能被外部请求喂到，需要另外的证据。</li>
+<li>结构规则只看 <code>first_cs().overlap()</code> 这种首字符集近似，对 <code>$</code>/<code>\b</code> 这类零宽锚点没有区分；<code>REDOS002</code> 里的"empty branch"包含 <code>$</code> 分支，是本工具已知的精度问题（<code>html5lib</code> 那 2 条就是它）。</li>
+<li><code>scan</code> 只扫 <code>.py</code> 里 <code>re.*</code>/<code>regex.*</code> 的字符串字面量：不扫 JS/PCRE/配置里的正则，不追变量赋值、不展开 f-string、不跨文件（23.0% 的调用因此不可见）。</li>
+<li><code>factor_per_char</code> 在毫秒数 &lt;1 的点上噪声占比大；本文里凡是 &lt;0.01ms 的对照行，只能说明"没测出增长"，不能说明"绝对线性"。</li>
+<li>没做并发/多线程吞吐的测量：本文所有耗时都是单次 <code>re.match</code> 的墙钟，不含请求排队。</li>
+<li>未做真实攻击流量或压测复现；所有"多久跑不完"的数字都是 4 秒超时口径下的实测。</li>
+</ul>
+<p>数字只属本机本次。换机器、换 Python、换输入模板，请重跑 <code>bench</code> / <code>probe</code> / <code>scan</code>。</p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
