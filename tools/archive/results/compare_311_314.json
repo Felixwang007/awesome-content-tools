@@ -1,0 +1,85 @@
+{
+  "this": {
+    "python": "3.11.15",
+    "tar": {
+      "rel_traversal": {
+        "outside_file": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_k76byzbb\\rel_escape.txt",
+        "raised": null,
+        "escaped": true,
+        "inside": [
+          "ok.txt"
+        ]
+      },
+      "abs_path": {
+        "abs_target": "C:/Users/ADMINI~1/AppData/Local/Temp/arcprobe_k76byzbb/abs_written.txt",
+        "raised": null,
+        "written_at_abs": true,
+        "inside": [
+          "ok.txt"
+        ]
+      },
+      "hardlink_outside": {
+        "secret": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_k76byzbb\\secret.txt",
+        "raised": null,
+        "stolen_exists": true,
+        "samefile": true,
+        "outside_content_after_write": "CHANGED"
+      },
+      "nested_dotdot": {
+        "outside_file": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_k76byzbb\\nested_escape.txt",
+        "raised": null,
+        "escaped": true,
+        "inside": [
+          "inside.txt"
+        ]
+      },
+      "filter_data": {
+        "raised": "OutsideDestinationError",
+        "escaped": false,
+        "has_filter_param": true
+      },
+      "unpack_archive": {
+        "raised": null,
+        "escaped": true
+      }
+    }
+  },
+  "other": {
+    "python": "3.14.9",
+    "tar": {
+      "rel_traversal": {
+        "outside_file": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_ml1kgmvx\\rel_escape.txt",
+        "raised": "OutsideDestinationError",
+        "escaped": false,
+        "inside": []
+      },
+      "abs_path": {
+        "abs_target": "C:/Users/ADMINI~1/AppData/Local/Temp/arcprobe_ml1kgmvx/abs_written.txt",
+        "raised": "AbsolutePathError",
+        "written_at_abs": false,
+        "inside": []
+      },
+      "hardlink_outside": {
+        "secret": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_ml1kgmvx\\secret.txt",
+        "raised": "LinkOutsideDestinationError",
+        "stolen_exists": false,
+        "samefile": null
+      },
+      "nested_dotdot": {
+        "outside_file": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_ml1kgmvx\\nested_escape.txt",
+        "raised": "OutsideDestinationError",
+        "escaped": false,
+        "inside": []
+      },
+      "filter_data": {
+        "raised": "OutsideDestinationError",
+        "escaped": false,
+        "has_filter_param": true
+      },
+      "unpack_archive": {
+        "raised": "OutsideDestinationError",
+        "escaped": false
+      }
+    }
+  }
+}

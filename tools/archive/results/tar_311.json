@@ -1,0 +1,46 @@
+{
+  "python": "3.11.15",
+  "platform": "Windows-10-10.0.28000-SP0",
+  "cases": {
+    "rel_traversal": {
+      "outside_file": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_01e6nald\\rel_escape.txt",
+      "raised": null,
+      "escaped": true,
+      "inside": [
+        "ok.txt"
+      ]
+    },
+    "abs_path": {
+      "abs_target": "C:/Users/ADMINI~1/AppData/Local/Temp/arcprobe_01e6nald/abs_written.txt",
+      "raised": null,
+      "written_at_abs": true,
+      "inside": [
+        "ok.txt"
+      ]
+    },
+    "hardlink_outside": {
+      "secret": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_01e6nald\\secret.txt",
+      "raised": null,
+      "stolen_exists": true,
+      "samefile": true,
+      "outside_content_after_write": "CHANGED"
+    },
+    "nested_dotdot": {
+      "outside_file": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\arcprobe_01e6nald\\nested_escape.txt",
+      "raised": null,
+      "escaped": true,
+      "inside": [
+        "inside.txt"
+      ]
+    },
+    "filter_data": {
+      "raised": "OutsideDestinationError",
+      "escaped": false,
+      "has_filter_param": true
+    },
+    "unpack_archive": {
+      "raised": null,
+      "escaped": true
+    }
+  }
+}

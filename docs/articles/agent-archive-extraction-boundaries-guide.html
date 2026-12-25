@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>解压别人给的 tar/zip 前先过四道闸：3.11 会把文件写到上一级，3.14 整包拒收，zip 还会静默覆盖</title>
+    <meta name="description" content="2026-12-23 本机实测（Windows 11 10.0.28000 + CPython 3.11.15 与 3.14.9 同脚本各跑一遍，工具 tools/archive/archive_probe.py selftest 30/30 与 29/29）：①同一个 tar extractall 两版两结局：包里 ../rel_escape.txt 在 3.11.15 越界写成（目标目录只剩 ok.txt），3.14.9 抛 OutsideDestinationError 且整包一个文件都不解；绝对路径成员 3.11 写在指定位置、3.14 抛 AbsolutePathError；嵌套 sub/../../ 同样。shutil.unpack_archive 走同一条路，3.11 一样中招。②硬链接不是副本：LNKTYPE 指向 ../secret.txt 解出的 stolen.txt 与包外文件 os.path.samefile() 为 True，写一个字包外内容变 CHANGED；3.14 抛 LinkOutsideDestinationError。③闸在 helper 不在格式：zipfile.extractall 把 ../zslip.txt 与 /abs_head.txt 都削平在目标目录（inside=[abs_head.txt, ok.txt, zslip.txt]），但手写 for n in namelist() 循环解同一份包直接逃出去（parent_has_zslip=True）；反斜杠名字在 Windows 上被归一成 / 后同样被削平，没逃出。④zip 五个静默覆盖：重名 a.txt 两条→1 个文件且按名字/按下标读都是 LAST；Readme.txt 与 readme.txt→1 个文件内容 lower；data.txt + data.txt. + ' data.txt' 三条→2 个文件且 data.txt 被尾随点那条覆盖成 dot，全程无中断。⑤名字编码：flag bit 11 未置位的 GBK 名字包 zipfile 读出 ╨▐╕┤╖╜░╕ 2026.txt，PowerShell Expand-Archive 读出 修复方案 2026.txt，恢复式 n.encode('cp437').decode('gbk') 得正确中文，判据是 flag_bits & 0x800。⑥时间戳：zip 存本地时且 2 秒向下取整（UTC 13:14:15.987Z→date_time(2026,12,23,21,14,14)）且 extractall 不回写，解出文件 mtime 变成解压时刻 06:08:04Z；tar 还原到微秒。⑦64MiB 零字节→65,348 字节的 zip，声明比 1026.9，压缩 0.156s 解压 0.093s，闸门用 zipinfo.file_size 声明值可在解前算。⑧guard 子命令 7 条规则 GUARD001-007（绝对路径/.. 段/链接越界/声明大小/条目数/撞名/设备成员）先验后解，selftest 含 2 条必须通过的干净包反例；边界 12 条（3.12/3.13 未测、POSIX symlink 未测、重名 FIRST 未测、GBK 包为手写等）。">
+    <meta name="keywords" content="tarfile,zipfile,zip slip,路径穿越,目录穿越,解压缩安全,解压越界,shutil.unpack_archive,extractall,filter=data,OutsideDestinationError,AbsolutePathError,LinkOutsideDestinationError,硬链接,hardlink,symlink,符号链接,Python 3.14,Python 3.11,GBK 文件名,cp437,flag_bits,0x800,zip bomb,zip 炸弹,压缩比,解压炸弹,mtime,时间戳丢失,大小写冲突,尾随点,重名条目,静默覆盖,重复成员,增量同步,构建缓存,安全闸门,输入校验,Agent 安全,供应链安全,tarfile 过滤,CVE-2007-4559,archive_probe,GUARD001,GUARD002,GUARD003,GUARD004,GUARD005,GUARD006,GUARD007">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-archive-extraction-boundaries-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1>解压别人给的 tar/zip 前先过四道闸：3.11 会把文件写到上一级，3.14 整包拒收，zip 还会静默覆盖</h1>
+<p>一个 Agent 被叫去「把下载的 artifact 解开」「把用户上传的 zip 处理一下」，最省事的写法是这两行：</p>
+<pre><code class="language-python">shutil.unpack_archive(src, dest)        # tar / tar.gz / zip 全都吃
+</code></pre>
+<p>或者：</p>
+<pre><code class="language-python">with tarfile.open(src) as tf:
+    tf.extractall(dest)
+</code></pre>
+<p>这两行都「能跑」：正常的包解开，文件都在，单元测试全绿。区别在于<strong>包是别人给的</strong>——包里的名字和链接指向哪儿，写包的人说了算。</p>
+<p>本机实测（2026-12-23）：一个只多写了 <code>../</code> 的 tar，在 CPython <strong>3.11.15</strong> 上把 <code>rel_escape.txt</code> 写到了目标目录的上一层，而同一份包在 <strong>3.14.9</strong> 上整包拒收（<code>OutsideDestinationError</code>）。tar 还有一个更硬的构造：<strong>硬链接成员</strong>——解出来的 <code>stolen.txt</code> 不是副本，<code>os.path.samefile()</code> 返回 <code>True</code>，往包里那个文件写一个字，包外那份 <code>secret.txt</code> 跟着变。</p>
+<p>zip 那一半是另一种画风：<code>extractall</code> 自己会把 <code>../</code> 和绝对路径都削平，但 <code>extractall</code> 没覆盖到的路径（比如手写循环）照样越界；同一包里重名、只差大小写、尾随点，全都<strong>不报错地静默覆盖</strong>，3 条进去 2 个文件出来。</p>
+<p>下面是本机真跑出来的读数，工具 <code>tools/archive/archive_probe.py</code> 可重跑复算，<code>selftest</code> <strong>30/30</strong>（3.11.15）/ <strong>29/29</strong>（3.14.9）通过。</p>
+<p>环境：Windows 11 <code>10.0.28000</code>，CPython 3.11.15（venv，<code>archive_probe.py selftest</code> 主跑）与 3.14.9（同一份脚本再跑一遍对比）。所有逃逸实验都在临时沙盒里做：逃逸目标只到目标目录的<strong>兄弟目录</strong>，从不指向盘根。</p>
+<h2>一、同一个 tar，两个小版本两种结局</h2>
+<p>包内就三样东西：一个 <code>../rel_escape.txt</code>、一个绝对路径成员、一个 <code>ok.txt</code>。同一份 <code>extractall(dest)</code> 在两份 CPython 上的读数：</p>
+<table>
+<thead>
+<tr>
+<th>包内构造</th>
+<th>3.11.15 结果</th>
+<th>3.14.9 结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>../rel_escape.txt</code></td>
+<td>越界写成，目标目录里只有 <code>ok.txt</code></td>
+<td><code>OutsideDestinationError</code>，目标目录 <strong>空</strong>（连 <code>ok.txt</code> 都不解）</td>
+</tr>
+<tr>
+<td>绝对路径成员</td>
+<td>写在绝对路径那个位置，<code>inside=['ok.txt']</code></td>
+<td><code>AbsolutePathError</code>，目标目录空</td>
+</tr>
+<tr>
+<td>硬链接成员 → <code>../secret.txt</code></td>
+<td>解出 <code>stolen.txt</code>，<code>samefile=True</code>，改它包外文件变 <code>CHANGED</code></td>
+<td><code>LinkOutsideDestinationError</code></td>
+</tr>
+<tr>
+<td><code>sub/../../nested_escape.txt</code></td>
+<td>越界写成，<code>inside=['inside.txt']</code></td>
+<td><code>OutsideDestinationError</code></td>
+</tr>
+<tr>
+<td><code>shutil.unpack_archive(...)</code></td>
+<td>越界写成（与 <code>extractall</code> 同一条路）</td>
+<td><code>OutsideDestinationError</code></td>
+</tr>
+</tbody>
+</table>
+<p>三个细节值得单独记：</p>
+<ol>
+<li><strong>3.14 的默认是拒收，不是过滤。</strong> <code>OutsideDestinationError</code> 一抛，整个 <code>extractall</code> 就停了——包里那些合法成员也没解出来。这就是「fail-closed」的代价：调用方必须准备好「整包没解」这个分支，不能假设「坏的被跳过、好的还在」。</li>
+<li><strong><code>shutil.unpack_archive</code> 是同一扇门。</strong> 它内部就是 <code>tarfile.extractall</code>，3.11 上一样中招，3.14 上一样被拦。换成这个「更高级」的 API 并不会多一道检查。</li>
+<li><strong>绝对路径那次是真写出去的。</strong> 探针第一版用成员 <code>/abs.txt</code> 试了一次，文件真的落在 <code>C:\abs.txt</code>（随后删除）。发布版把绝对路径目标限制在沙盒内，工具里看不到指向盘根的成员——因为<strong>它不需要指向盘根也已经证明了这一点</strong>。</li>
+</ol>
+<h2>二、最有意思的一格：硬链接不是副本</h2>
+<p><code>..</code> 越界是「写到别处」，硬链接是另一类事：</p>
+<pre><code>inside: ['stolen.txt']        # 目标目录里看着就是本包解出来的一个普通文件
+os.path.samefile(stolen, secret) -&gt; True
+open(stolen,'w').write('CHANGED')  -&gt;  包外 secret.txt 内容变成 CHANGED
+</code></pre>
+<p>它没有越界写，<code>extractall</code> 也不需要往目标目录外面写字节——它只是在目标目录里<strong>建了一个指向外面那个文件的门</strong>。之后任何对这个「包内文件」的读写，都在动包外那份。做「解包后扫描包里有没有敏感信息」的流程，扫的就是外面那个文件。</p>
+<p>3.14 上这一格是 <code>LinkOutsideDestinationError</code>，同一条闸。</p>
+<h2>三、闸门位置：在 helper 里，不在格式里</h2>
+<p>zip 侧的 <code>extractall</code> 是自己削的：成员叫 <code>../zslip.txt</code>、<code>/abs_head.txt</code>，解出来三个文件全落在目标目录里（<code>['abs_head.txt','ok.txt','zslip.txt']</code>），上一级没有 <code>zslip.txt</code>。看起来挺安全。但那条保护写在 <code>zipfile._extract_member</code> 里，<strong>不是 zip 格式的限制</strong>。一旦有人不调 <code>extractall</code> 而是自己写循环（很常见的「我要控制进度/只解某些成员」）：</p>
+<pre><code class="language-python">with zipfile.ZipFile(p) as z:
+    for n in z.namelist():
+        dst = os.path.join(tgt, n)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with z.open(n) as src, open(dst, &quot;wb&quot;) as f:
+            shutil.copyfileobj(src, f)
+</code></pre>
+<p>实测结果：<code>parent_has_zslip: True</code>，<code>inside: ['ok.txt']</code>——逃出去了。<strong>同一份包，同一个解释器，只因为没走那个 helper 就翻转了。</strong> 这就是为什么「zip 会被 sanitize」不能当成一条通用结论去背。</p>
+<p><code>\</code> 分隔的名字在 Windows 上会被 <code>zipfile</code> 读的时候归一成 <code>/</code>（<code>namelist</code> 变成 <code>../bs.txt</code>），然后走同一条 sanitize 路——实测没逃出去，<code>inside=['bs.txt']</code>、<code>parent_escaped=False</code>。Windows 上这一格是关着的，但关上它的是归一化，不是拒绝。</p>
+<h2>四、zip 的五个静默覆盖（不报错、不留警告）</h2>
+<p>这三条都是 <code>zipfile</code> 的常规行为，<code>extractall</code> 会打印 <code>UserWarning: Duplicate name</code> 或干脆什么都不说：</p>
+<table>
+<thead>
+<tr>
+<th>包内条目</th>
+<th>磁盘结果</th>
+<th>读到的内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a.txt</code>(FIRST) + <code>a.txt</code>(LAST)</td>
+<td><strong>1 个文件</strong></td>
+<td><code>LAST</code>；<code>namelist()</code> 里是 2 条，按名字读、按下标 <code>namelist[0]</code> 读都给 <code>LAST</code></td>
+</tr>
+<tr>
+<td><code>Readme.txt</code>(UPPER) + <code>readme.txt</code>(lower)</td>
+<td><strong>1 个文件</strong> <code>Readme.txt</code></td>
+<td><code>lower</code>（后写的赢，无警告）</td>
+</tr>
+<tr>
+<td><code>data.txt</code>(normal) + <code>data.txt.</code>(dot) + <code>data.txt</code>(space)</td>
+<td><strong>2 个文件</strong></td>
+<td><code>data.txt</code> 的内容是 <code>dot</code>（尾随点被 Windows 剥掉，撞上正主并覆盖）；<code>data.txt</code> 前导空格保留</td>
+</tr>
+</tbody>
+</table>
+<p>「3 条进去 2 个出来」这件事对流水线的影响不是安全，而是<strong>对账</strong>：清单说有 3 个产物、磁盘上 2 个、哪个是哪个取决于顺序。做「解包后校验文件数」的 Agent，会在这里得到「数量对不上」而不是「包有问题」。</p>
+<h2>五、名字编码：Python 看到的是乱码，资源管理器看到的是中文</h2>
+<p>老工具打的 zip（flag bit 11 = 0，文件名按 GBK 字节写）在这个环境里是这样：</p>
+<table>
+<thead>
+<tr>
+<th>谁读</th>
+<th>看到的名字</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zipfile</code>（3.11.15）</td>
+<td><code>╨▐╕┤╖╜░╕ 2026.txt</code></td>
+</tr>
+<tr>
+<td>PowerShell <code>Expand-Archive</code></td>
+<td><code>修复方案 2026.txt</code></td>
+</tr>
+<tr>
+<td>恢复式 <code>n.encode('cp437').decode('gbk')</code></td>
+<td><code>修复方案 2026.txt</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>getinfo(n).flag_bits &amp; 0x800</code> 是 <code>False</code>，这就是「没声明 UTF-8」的判据。所以判断一个中文包名字可不可信，不要看能不能 <code>open()</code>，先看那一位。</p>
+<p>注意这不是「Python 有 bug」：zip 规范里没有声明编码时读法由实现决定，Windows 按本地代码页（本机 GBK），<code>zipfile</code> 按 cp437。两边都「对」，只是<strong>同一份字节被两个工具读成了两个文件名</strong>——如果解包方和校验方用不同实现，就会出现「明明有这个文件却找不到」。</p>
+<h2>六、时间戳：zip 解出来的是「刚刚新建」</h2>
+<table>
+<thead>
+<tr>
+<th>项目</th>
+<th>源文件</th>
+<th>zip 内存储</th>
+<th>解出后</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>时间</td>
+<td><code>2026-12-23T13:14:15.987Z</code></td>
+<td><code>date_time = (2026,12,23,21,14,14)</code></td>
+<td><code>2026-12-23T06:08:04Z</code>（解压时刻）</td>
+</tr>
+<tr>
+<td>tar</td>
+<td>同上</td>
+<td>—</td>
+<td><code>2026-12-23T13:14:15.987Z</code>（微秒级还原）</td>
+</tr>
+</tbody>
+</table>
+<p>zip 侧两处损失叠在一起：<strong>存的是本地时间</strong>（UTC 13:14 → 21:14）+ <strong>2 秒粒度且向下取整</strong>（15.987 → 14）。更关键的是 <code>zipfile.extractall</code> <strong>根本不回写 mtime</strong>，所以解出来的文件时间戳是解压那一刻。tar 这边 <code>extractall</code> 会把 mtime 还原到微秒（<code>restored: True</code>）。</p>
+<p>依赖「文件时间」做判定的流程——增量同步、<code>make</code>、构建缓存、「这个文件是上次构建产出的」——解一次 zip 就全变成新的了。要用 zip 带过来的时间，只能自己读 <code>ZipInfo.date_time</code> 再 <code>os.utime()</code>。</p>
+<h2>七、一颗 64MiB 的包：65KB 进来，64MB 落地</h2>
+<pre><code>原大小 67,108,864 B  →  zip 65,348 B，ratio 1026.9
+压缩 0.156s，解压 0.093s
+header: file_size=67,108,864  compress_size=65,232
+</code></pre>
+<p><code>zipinfo.file_size</code> 是<strong>声明值</strong>，在解任何字节之前就能读到，所以大小闸门可以做成「先算总声明大小，超上限整包拒收」，代价是 0。等解完再看磁盘，就是拿带宽和磁盘换这个数字。</p>
+<h2>八、四道闸：<code>guard</code> 子命令</h2>
+<p><code>archive_probe.py guard &lt;archive&gt; &lt;dest&gt; [--max-bytes N] [--max-entries N]</code> 先验包再解包，<code>ok=False</code> 时<strong>一个文件都不写</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>代码</th>
+<th>拦什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GUARD001</code></td>
+<td>tar 成员是绝对路径（含盘符）</td>
+</tr>
+<tr>
+<td><code>GUARD002</code></td>
+<td>成员名里有 <code>..</code> 段（<code>/</code> 或 <code>\</code> 分隔都算）</td>
+</tr>
+<tr>
+<td><code>GUARD003</code></td>
+<td>链接成员（symlink/hardlink）解析后落在 dest 之外</td>
+</tr>
+<tr>
+<td><code>GUARD004</code></td>
+<td>声明总大小超 <code>--max-bytes</code>（默认 256MiB）</td>
+</tr>
+<tr>
+<td><code>GUARD005</code></td>
+<td>条目数超 <code>--max-entries</code>（默认 20000）</td>
+</tr>
+<tr>
+<td><code>GUARD006</code></td>
+<td>重名 / 只差大小写 / 归一化后撞名</td>
+</tr>
+<tr>
+<td><code>GUARD007</code></td>
+<td>设备成员（char/block/fifo）</td>
+</tr>
+</tbody>
+</table>
+<p><code>selftest</code> 里给它留了 6 条断言：<code>../</code> tar 拒收、硬链接 tar 拒收、重名 zip 拒收、超上限 zip 拒收、干净 tar 通过、干净 zip 通过——<strong>既验「该拒的拒了」，也验「该过的过了」</strong>（只有拒收断言的话，一个永远返回 False 的实现也能全绿）。</p>
+<p>真正解包那一步它用的是 <code>extractall(dest, filter="data")</code>（本机 3.11.15 与 3.14.9 上该参数都在），所以即使成员检查有漏，还有标准库兜底。</p>
+<h2>九、可复跑与边界声明</h2>
+<pre><code class="language-bash">python tools/archive/archive_probe.py selftest          # 30/30（3.11.15）/ 29/29（3.14.9）
+python tools/archive/archive_probe.py tar    [--json f]
+python tools/archive/archive_probe.py zip    [--json f]
+python tools/archive/archive_probe.py bomb   [--mb 64] [--json f]
+python tools/archive/archive_probe.py guard  &lt;archive&gt; &lt;dest&gt; [--max-bytes N] [--max-entries N]
+python tools/archive/archive_probe.py compare          # 同一份电池在 PATH 的 python3 上再跑一遍
+</code></pre>
+<p>退出码：<code>0</code> 正常 / <code>1</code> selftest 失败或 guard 拒收 / <code>2</code> 参数错。纯标准库。<br />
+本次读数存于 <code>tools/archive/results/{tar_311,tar_314,zip_311,zip_314,bomb_311,compare_311_314}.json</code>。</p>
+<p>边界（以下都不是读数）：</p>
+<ul>
+<li>读数属<strong>本机本次</strong>：Windows 11 <code>10.0.28000</code> 的 NTFS 卷 + CPython 3.11.15 / 3.14.9。<strong>POSIX 上 symlink 成员那一格没测</strong>（本机非提权会话建不了 symlink，实测 tarfile 在 symlink 成员上直接报错退出）；3.9/3.10 等更老版本的 tarfile 没测。</li>
+<li><strong>3.12 / 3.13 没测</strong>。本机只有 3.11.15 与 3.14.9 两个解释器。<code>filter</code> 参数在 3.11.15 上存在且默认 <code>None</code>、3.14.9 上默认 <code>data</code> 是实测的；中间两个小版本的默认值请自己跑 <code>compare</code>。</li>
+<li>「zip 重名读出来是 LAST」是在 CPython 上测的，<code>namelist()</code> 返回两条、<code>read()</code> 与 <code>open(namelist[0])</code> 都给 <code>LAST</code>。<strong>自己解析中央目录取第一条的第三方工具</strong>看到的是 <code>FIRST</code>——这格没测，别当结论用。</li>
+<li>大小写冲突只在<strong>大小写不敏感</strong>的卷上会撞；本次卷是 NTFS 默认设置。大小写敏感的 POSIX 卷上这是两个正常文件。</li>
+<li>尾随点/前导空格是 Windows 语言层（Win32 路径规范化）的行为，不是 zip 规范；换 POSIX 就是原样两个名字。</li>
+<li>「legacy GBK」那份包是我按 zip 规范<strong>手写</strong>的（flag bit 11=0，名字给 GBK 字节），不是从某个真实老工具下载的样本。对照的 <code>Expand-Archive</code> 结果依赖本机代码页是 zh-CN。</li>
+<li>炸弹读数用的是 64MiB 零字节 + <code>ZIP_DEFLATED</code>：ratio 1026.9 是这个构造的下限附近，<strong>别当成压缩比上限</strong>（嵌套 / 预压缩数据能更高）。只测了 zip，没测 tar.gz/bz2/xz 的比。</li>
+<li><code>guard</code> 的成员检查按名字做，没做「解到一半发现链接指向变了」的 TOCTOU 防御，也没防「同一路径先建目录再写文件」这类节奏问题。<code>filter="data"</code> 是本机标准库实现，没有对抗性测试（没验证它对硬链接的处理规则是否与 <code>GUARD003</code> 完全一致）。</li>
+<li>本文所有时间都是墙钟单次测量，没做重复取中位数、没做并发。<code>extract_sec</code> 会被文件系统缓存影响。</li>
+<li>没做「用户上传路径」的完整链路实测：本文只验证 python 侧的 API 行为，<strong>没有</strong>验证 Web 框架里的临时目录、上传大小限制、杀毒扫描等外围环节。</li>
+<li><code>tools/archive/results/*.json</code> 里的绝对路径是临时沙盒路径（<code>arcprobe_xxx</code>），已随沙盒删除。</li>
+</ul>
+<p>数字只属本机本次。换机器、换 CPython 小版本、换卷，请重跑 <code>selftest</code> 与 <code>compare</code>。</p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>

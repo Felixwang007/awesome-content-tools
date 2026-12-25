@@ -1,0 +1,87 @@
+{
+  "python": "3.14.9",
+  "platform": "Windows-11-10.0.28000-SP0",
+  "cases": {
+    "slash_traversal": {
+      "namelist": [
+        "../zslip.txt",
+        "/abs_head.txt",
+        "ok.txt"
+      ],
+      "inside": [
+        "abs_head.txt",
+        "ok.txt",
+        "zslip.txt"
+      ],
+      "parent_has_zslip": false
+    },
+    "manual_loop": {
+      "parent_has_zslip": true,
+      "inside": [
+        "ok.txt"
+      ]
+    },
+    "duplicate_name": {
+      "entries": 2,
+      "files_on_disk": 1,
+      "read_by_name": "LAST",
+      "read_by_index0": "LAST",
+      "disk_content": "LAST"
+    },
+    "case_collision": {
+      "entries": 2,
+      "files_on_disk": 1,
+      "names_on_disk": [
+        "Readme.txt"
+      ],
+      "content": "lower"
+    },
+    "trailing_dot": {
+      "entries": [
+        "data.txt",
+        "data.txt.",
+        " data.txt"
+      ],
+      "files_on_disk": 2,
+      "names_on_disk": [
+        " data.txt",
+        "data.txt"
+      ],
+      "content_data_txt": "dot"
+    },
+    "legacy_gbk": {
+      "expected": "修复方案 2026.txt",
+      "python_namelist": "╨▐╕┤╖╜░╕ 2026.txt",
+      "utf8_flag_bit11": false,
+      "recovered": "修复方案 2026.txt"
+    },
+    "mtime_zip": {
+      "source_utc": "2026-12-23T13:14:15.987000+00:00",
+      "stored_date_time": [
+        2026,
+        12,
+        23,
+        21,
+        14,
+        14
+      ],
+      "extracted_utc": "2026-12-23T06:08:05.271205+00:00",
+      "restored": false
+    },
+    "mtime_tar": {
+      "source_utc": "2026-12-23T13:14:15.987000+00:00",
+      "extracted_utc": "2026-12-23T13:14:15.987000+00:00",
+      "restored": true
+    },
+    "backslash_name": {
+      "namelist": [
+        "../bs.txt"
+      ],
+      "raised": null,
+      "inside": [
+        "bs.txt"
+      ],
+      "parent_escaped": false
+    }
+  }
+}
