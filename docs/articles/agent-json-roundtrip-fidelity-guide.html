@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>json.dumps 之后再 loads，12 个值里有 4 个已经不是原来那个了：Agent 的 JSON 往返六层边界</title>
+    <meta name="description" content="2026-12-28 本机实测（Windows 11 10.0.28000 + CPython 3.14.9 与 3.11.15，node v24.18.0 对照，工具 tools/jsonrt/json_probe.py selftest 两版各 48/48，退出码 0/2/3/1）：①往返电池 12 个值 4 个改形：float('nan') 回来 != 自己、元组变列表、{1:'a'} 的 key 变 str、{1:'a','1':'b'} 从 2 个 key 塌成 1 个——全都不报错。②Python 认 node 不认的三个 token：NaN/Infinity/-Infinity（node SyntaxError），1e400 两家都收且都变 inf；JS 反方向更阴：JSON.stringify({a:NaN,b:Infinity}) 输出 {"a":null,"b":null} 不报错。③dumps 自己会造重复 key：json.dumps({1:'a','1':'b'}) 实测输出 {"1": "a", "1": "b"}，loads 回来只剩 1 个；{1:'a',True:'b'} 在 dict 层就塌缩成 1 个（1==True）；检测只有 object_pairs_hook 一条路。④字节层：PowerShell 5.1 Out-File -Encoding UTF8 写 BOM（ef bb bf），json.load(encoding='utf-8') 抛 Unexpected UTF-8 BOM 且 node 也拒，utf-8-sig 才行；PYTHONUTF8=0 时 preferred encoding=cp936，默认 open 写出 GBK 字节，json.load 抛 UnicodeDecodeError 而 node 读成乱码不报错（静默）；ensure_ascii 税=1000 汉字 6009 vs 3009 字节，语料 994 文件 256,488,504 字节重灌省 7,909,964（3.08%）。⑤递归上限两版差 11.4 倍：3.14.9 loads 11333/dumps 10389（Stack overflow used 1952 kB），3.11.15 994/994。⑥默认参数吃数据：skipkeys=True 静默丢 key、default=str 把 Decimal 数字变字符串、sort_keys 混型 TypeError、元组 key TypeError、circular ValueError、孤代理码点只在 ensure_ascii=False 下 UnicodeEncodeError。⑦扫 17,277 个 json 文件：JSN003 解析失败 7（2 tsconfig 注释 + vim tutor JSONC + Lightroom 尾随逗号 + 3 个 tt_track 截断/Extra data/控制字符），JSN005 转义 994，JSN001/002/004/006 全 0；自纠：grep 数含 NaN 文件 105 个，换 parse_constant 仪器后是 0 个（105 全是字符串里的字）。八条落地规矩 + 边界声明。">
+    <meta name="keywords" content="json,json.dumps,json.loads,JSON 往返,round-trip,NaN,Infinity,allow_nan,parse_constant,重复 key,duplicate key,object_pairs_hook,ensure_ascii,UTF-8 BOM,utf-8-sig,PowerShell Out-File,BOM,cp936,GBK,PYTHONUTF8,locale.getpreferredencoding,RecursionError,Stack overflow,递归上限,sys.getrecursionlimit,skipkeys,default=str,Decimal,parse_float,sort_keys,tuple key,Circular reference,孤代理,lone surrogate,2^53,9007199254740993,JSON.parse,JSON.stringify,node,跨语言,数据保真,类型丢失,解析失败,截断 JSON,JSONC,tsconfig,控制字符,Extra data,Unterminated string,JSN001,JSN002,JSN003,JSN004,JSN005,JSN006,json_probe,序列化,反序列化,Agent 数据管道,输入校验">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-json-roundtrip-fidelity-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1><code>json.dumps</code> 之后再 <code>loads</code>，12 个值里有 4 个已经不是原来那个了</h1>
+<p>把一个 dict 写进 JSON 再读回来，看起来是最安全的一次往返。它确实几乎总是对的——所以没有人去检查剩下那几次。</p>
+<p>本机 12 个值过一遍 <code>dumps -&gt; loads</code>，<strong>4 个回来已经不是原来那个</strong>：一个不等于自己（<code>nan</code>），一个从元组变成列表，两个从「两个 key」变成一个 key。这 4 个都不报错、不告警、<code>json.loads</code> 返回 True，下游拿到手的是一份看着正常的数据。</p>
+<p>下面每个读数都是 2026-12-28 在本机（Windows 11 <code>10.0.28000</code> / CPython 3.14.9 与 3.11.15 / 64 位）真实跑出来的。工具 <code>tools/jsonrt/json_probe.py</code> 可重跑复算，<code>selftest</code> 两个版本各 <strong>48/48</strong> 通过，退出码 0=无 HIGH / 2=有 HIGH / 3=零输入 / 1=用法错。</p>
+<h2>一、往返电池：谁回来已经不是原来那个</h2>
+<table>
+<thead>
+<tr>
+<th>原值</th>
+<th><code>dumps</code> 出来</th>
+<th>回来是什么</th>
+<th><code>==</code> 原值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>float("nan")</code></td>
+<td><code>NaN</code></td>
+<td><code>float nan</code></td>
+<td><strong>False</strong></td>
+</tr>
+<tr>
+<td><code>float("inf")</code></td>
+<td><code>Infinity</code></td>
+<td><code>float inf</code></td>
+<td>True</td>
+</tr>
+<tr>
+<td><code>(1, (2, 3))</code></td>
+<td><code>[1, [2, 3]]</code></td>
+<td><code>list</code></td>
+<td><strong>False</strong></td>
+</tr>
+<tr>
+<td><code>{1: "a"}</code></td>
+<td><code>{"1": "a"}</code></td>
+<td><code>dict</code>（key 变 str）</td>
+<td><strong>False</strong></td>
+</tr>
+<tr>
+<td><code>{1: "a", "1": "b"}</code></td>
+<td><code>{"1": "a", "1": "b"}</code></td>
+<td><code>dict</code>（1 个 key）</td>
+<td><strong>False</strong></td>
+</tr>
+<tr>
+<td><code>[1, 2]</code></td>
+<td><code>[1, 2]</code></td>
+<td><code>list</code></td>
+<td>True</td>
+</tr>
+<tr>
+<td><code>-0.0</code></td>
+<td><code>-0.0</code></td>
+<td><code>float -0.0</code></td>
+<td>True</td>
+</tr>
+<tr>
+<td><code>9007199254740993</code></td>
+<td><code>9007199254740993</code></td>
+<td><code>int</code></td>
+<td>True</td>
+</tr>
+<tr>
+<td><code>1.0</code></td>
+<td><code>1.0</code></td>
+<td><code>float 1.0</code></td>
+<td>True</td>
+</tr>
+<tr>
+<td><code>None</code></td>
+<td><code>null</code></td>
+<td><code>NoneType</code></td>
+<td>True</td>
+</tr>
+<tr>
+<td><code>"a\ud83db"</code></td>
+<td><code>"a\ud83db"</code></td>
+<td><code>str</code></td>
+<td>True</td>
+</tr>
+<tr>
+<td><code>{"a": {"x": 1}}</code></td>
+<td><code>{"a": {"x": 1}}</code></td>
+<td><code>dict</code></td>
+<td>True</td>
+</tr>
+</tbody>
+</table>
+<p>第一行最刺眼：<code>nan == nan</code> 是 False，所以「往返相等」这条断言在遇到 NaN 时必然失败——它不证明往返坏了，它证明这条断言不适用于 NaN。<strong>两条都错</strong>：<code>assert json.loads(json.dumps(x)) == x</code> 会误报 NaN，也会对 <code>(1,(2,3))</code> 漏报（因为元组变列表后 <code>[1,[2,3]] != (1,(2,3))</code> —— 这条倒是能抓到）。真正的问题不是断言，是<strong>类型信息不在 JSON 里</strong>：元组、Decimal、datetime、set、int 键，全靠约定，往返一次就没了。</p>
+<p>顺带一个不是 bug 但是坑的：<code>1</code> 和 <code>1.0</code> 在 Python 里 <code>==</code> 为 True，在 JSON 里是两种写法（<code>1</code> / <code>1.0</code>），<code>json.loads("1.0")</code> 回来是 <code>float 1.0</code>，<code>dumps</code> 也照写 <code>1.0</code>。对 schema 校验（整数 vs 数字）来说这一格是真的区分，对 <code>==</code> 来说不是。</p>
+<h2>二、Python 认的「合法 JSON」，node 只认一半</h2>
+<p><code>json</code> 模块的默认行为是「宽容模式」，比 RFC 8259 多认三个 token：</p>
+<table>
+<thead>
+<tr>
+<th>字面量</th>
+<th>Python 3.14.9</th>
+<th>node v24.18.0（<code>JSON.parse</code>）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>NaN</code></td>
+<td>接受 → <code>nan</code></td>
+<td><code>SyntaxError: "NaN" is not valid JSON</code></td>
+</tr>
+<tr>
+<td><code>Infinity</code> / <code>-Infinity</code></td>
+<td>接受 → <code>inf</code></td>
+<td><code>SyntaxError: Unexpected token 'I'</code></td>
+</tr>
+<tr>
+<td><code>1e400</code></td>
+<td>接受 → <code>inf</code></td>
+<td>接受 → <code>Infinity</code></td>
+</tr>
+<tr>
+<td><code>{"a":1,}</code> 尾随逗号</td>
+<td>拒绝</td>
+<td>拒绝</td>
+</tr>
+<tr>
+<td><code>{"a":1} // x</code> 尾注释</td>
+<td><code>Extra data</code></td>
+<td>拒绝</td>
+</tr>
+<tr>
+<td><code>{'a':1}</code> 单引号</td>
+<td>拒绝</td>
+<td>拒绝</td>
+</tr>
+<tr>
+<td><code>01</code> 前导零</td>
+<td><code>Extra data</code></td>
+<td>拒绝</td>
+</tr>
+<tr>
+<td>字符串里真实换行</td>
+<td><code>Invalid control character</code></td>
+<td>拒绝</td>
+</tr>
+<tr>
+<td><code>{"a":1,"a":2}</code> 重复 key</td>
+<td>接受，取最后一个</td>
+<td>接受，取最后一个</td>
+</tr>
+</tbody>
+</table>
+<p>三个 token 的后果是不对称的：</p>
+<ul>
+<li>Python 写出去的 <code>NaN</code>/<code>Infinity</code>，<strong>node / jq / 浏览器 / Java Jackson 读进来直接 SyntaxError</strong>。多语言管线上，故障点永远出现在另一边。</li>
+<li>JS 的反方向更阴：<code>JSON.stringify({a: NaN, b: Infinity})</code> 实测输出 <code>{"a":null,"b":null}</code>——<strong>NaN 变成 null，不报错</strong>。同一个值在 Python 里是「非法 token」，在 JS 里是「null」，两边都觉得自己对。</li>
+<li><code>1e400</code> 语法合法但数值溢出：Python 得 <code>inf</code>，node 也得 <code>Infinity</code>。也就是说 <strong>JSON 能表达一个 Python/JS 都存不下的数</strong>，往返一次就变成 inf 再也变不回去。</li>
+</ul>
+<p>想严格要求，写出去时挂 <code>allow_nan=False</code>（<code>json.dumps(float("nan"), allow_nan=False)</code> → <code>ValueError: Out of range float values are not JSON compliant</code>），读进来时挂 <code>parse_constant</code>——这是唯一能只对「裸常量」触发的钩子：</p>
+<pre><code class="language-python">def reject(x):                      # x 会是 'NaN' / 'Infinity' / '-Infinity'
+    raise ValueError(f&quot;非法 JSON 常量: {x}&quot;)
+
+json.loads(text, parse_constant=reject)
+</code></pre>
+<h2>三、<code>dumps</code> 自己就会造出重复 key</h2>
+<p><code>json.dumps({1: "a", "1": "b"})</code> 实测输出：</p>
+<pre><code class="language-json">{&quot;1&quot;: &quot;a&quot;, &quot;1&quot;: &quot;b&quot;}
+</code></pre>
+<p><strong>一个 dict 里 2 个 key，写出来是一份带重复 key 的 JSON，<code>loads</code> 回来只剩 1 个 key（取最后一个 <code>"b"</code>）</strong>。原因很短：JSON 的 key 只能是字符串，int 键被 <code>str()</code> 强转，<code>1</code> 撞上 <code>"1"</code>。同一件事还有第二种形态：<code>{1: "a", True: "b"}</code> 在 Python 里 <code>1 == True</code>，dict 自己就塌缩成 1 个 key（值 <code>"b"</code>），<code>dumps</code> 出来只剩一个 <code>"1"</code>。</p>
+<p>重复 key 的检测只有一条路——<code>object_pairs_hook</code>，它在成 dict 之前先把 pairs 给你：</p>
+<pre><code class="language-python">def no_dup(pairs):
+    seen = {}
+    dups = []
+    for k, v in pairs:
+        if k in seen and seen[k] != v:
+            dups.append(k)
+        seen[k] = v
+    if dups:
+        raise ValueError(f&quot;重复 key: {dups}&quot;)
+    return seen
+
+json.loads(text, object_pairs_hook=no_dup)
+</code></pre>
+<p>这里加了一句 <code>seen[k] != v</code>：<code>{"a":1,"a":1}</code> 这种同值重复不算问题（很多序列化器会重复写同值），只有两次值不同才是「静默丢数据」。本机语料里（下一节）重复 key 的文件数是 <strong>0</strong>，说明这条规则在真实数据上几乎不触发——但一旦触发就是两家解析器读出来两份不同的数据，且都不报错。</p>
+<h2>四、字节层：BOM 与编码，报错的和不报错的</h2>
+<h3>BOM：PowerShell 5.1 的默认产物，Python 直接拒收</h3>
+<p>本机 PowerShell 5.1 的 <code>Out-File -Encoding UTF8</code> 写出来的文件头 3 字节是 <code>ef bb bf</code>（实测 <code>b'\xef\xbb\xbf{"t":"中文"}'</code>）。这份文件：</p>
+<ul>
+<li><code>json.load(open(p, encoding="utf-8"))</code> → <code>JSONDecodeError: Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)</code></li>
+<li>node <code>JSON.parse(fs.readFileSync(p,"utf8"))</code> → <code>Unexpected token '\ufeff'</code></li>
+<li><code>json.load(open(p, encoding="utf-8-sig"))</code> → 正常</li>
+</ul>
+<p><strong><code>utf-8</code> 和 <code>utf-8-sig</code> 差一个参数，差一次线上解析失败。</strong> Windows 上「某个进程写出来的 json 我这读不了」十次有八次是这个。</p>
+<h3>不是 UTF-8 的 json：一家报错，一家静默乱码</h3>
+<p>同一份内容用 C locale 的 Python（<code>PYTHONUTF8=0</code>，本机 preferred encoding 变成 <code>cp936</code>）默认 <code>open(p,"w")</code> 写出去：</p>
+<ul>
+<li>字节是 <code>b'{"t": "\xd6\xd0\xce\xc4"}'</code>，13 字节（<code>中文</code> 在 GBK 里 4 字节，UTF-8 里 6 字节）</li>
+<li><code>json.load(open(p, encoding="utf-8"))</code> → <code>UnicodeDecodeError</code></li>
+<li>node 读同一份文件 → <strong>不报错</strong>，<code>t</code> 读成 <code>"����"</code></li>
+</ul>
+<p>后一条最关键：node 把非法 UTF-8 字节换成 <code>U+FFFD</code> 继续 parse，<strong>JSON 结构合法、内容已经废了，没有任何异常</strong>。</p>
+<p>Hermes 这台机器上 <code>PYTHONUTF8=1</code>，所以 <code>locale.getpreferredencoding(False)</code> 是 <code>utf-8</code>、默认 open 也安全——<strong>换一台没设 <code>PYTHONUTF8</code> 的 Windows 就是 cp936</strong>。同一份代码，编码取决于环境变量，这类 bug 只在别人的机器上出现。</p>
+<h3><code>ensure_ascii</code> 默认值是一笔体积税</h3>
+<p><code>json.dumps({"t": "中文测试"*250}, ensure_ascii=True)</code> = <strong>6009 字节</strong>；<code>ensure_ascii=False</code> = <strong>3009 字节</strong>。1000 个汉字，差 3000 字节，正好 2 倍——每个汉字从 3 字节 UTF-8 变成 6 字节 <code>\uXXXX</code>。</p>
+<p>本机语料里 994 个 json 文件带 <code>\uXXXX</code> 转义，合计 256,488,504 字节；用 <code>ensure_ascii=False</code> 重灌一遍省下 7,909,964 字节（<strong>3.08%</strong>）。不是大事，但如果这些文件要进 LLM 上下文，6 字节/字 vs 3 字节/字是实打实的 token（大约 1 token/汉字 vs 2 token/汉字）。</p>
+<h2>五、递归上限：两个 CPython 版本差 11.4 倍</h2>
+<p>深度嵌套（<code>"["*d + "1" + "]"*d</code>）实测：</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th><code>loads</code> 最大可解析深度</th>
+<th><code>dumps</code> 最大可编码深度</th>
+<th>报错文案</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CPython 3.14.9</td>
+<td><strong>11,333</strong></td>
+<td><strong>10,389</strong></td>
+<td><code>RecursionError: Stack overflow (used 1952 kB) while encoding a JSON object</code></td>
+</tr>
+<tr>
+<td>CPython 3.11.15</td>
+<td><strong>994</strong></td>
+<td><strong>994</strong></td>
+<td><code>RecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string</code></td>
+</tr>
+</tbody>
+</table>
+<p>同一个脚本、同一台机器，3.14 能吃的 20,000 层在 3.11 里 1000 层就炸。所以「我们这边跑通了」这类结论，<strong>换小版本就不成立</strong>（这里是 3.11→3.14，不是 3.11→3.12）。文本形 JSON 的深度没有规范上限，递归解析器撞到的是 <code>sys.getrecursionlimit()</code>，不是格式。</p>
+<p>真实数据的嵌套深度一般在 10-30 层；会撞到的场景只有两类：反序列化用户上传（恶意或自引用），以及 <code>json.loads(repr(some_deep_obj))</code> 式的调试代码。</p>
+<h2>六、默认参数会安静地吃掉东西</h2>
+<p>这四条全都不报错（除最后两条）：</p>
+<table>
+<thead>
+<tr>
+<th>写法</th>
+<th>实测输出</th>
+<th>后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dumps({(1,2): "v", "ok": 1}, skipkeys=True)</code></td>
+<td><code>{"ok": 1}</code></td>
+<td><strong>key 被静默丢弃</strong></td>
+</tr>
+<tr>
+<td><code>dumps({"x": Decimal("1.10")}, default=str)</code></td>
+<td><code>{"x": "1.10"}</code></td>
+<td><strong>数字变成字符串</strong>，下游 <code>float()</code> 才能用</td>
+</tr>
+<tr>
+<td><code>loads('{"p":1.10}', parse_float=Decimal)</code></td>
+<td><code>Decimal('1.10')</code>，但再 <code>dumps(default=str)</code> = <code>{"p": "1.10"}</code></td>
+<td>文本保住了，类型没保住</td>
+</tr>
+<tr>
+<td><code>dumps({1: "a", "b": 2}, sort_keys=True)</code></td>
+<td><code>TypeError: '&lt;' not supported between instances of 'str' and 'int'</code></td>
+<td>混型 key 排序直接炸</td>
+</tr>
+<tr>
+<td><code>dumps({(1,2): "a"})</code></td>
+<td><code>TypeError: keys must be str, int, float, bool or None, not tuple</code></td>
+<td>元组 key 不支持</td>
+</tr>
+<tr>
+<td><code>dumps(circular_dict)</code></td>
+<td><code>ValueError: Circular reference detected</code></td>
+<td>自引用必炸</td>
+</tr>
+<tr>
+<td><code>dumps("\ud83d", ensure_ascii=False).encode("utf-8")</code></td>
+<td><code>UnicodeEncodeError: surrogates not allowed</code></td>
+<td><strong>孤代理码点</strong>只在非 ASCII 模式下炸</td>
+</tr>
+</tbody>
+</table>
+<p>最后一条值得单独说：<code>json.dumps("\ud83d")</code>（默认 <code>ensure_ascii=True</code>）<strong>成功</strong>，输出 <code>"\ud83d"</code>，<code>loads</code> 也能原样还回来——往返完全成立。但把这份字符串 <code>.encode("utf-8")</code> 就 <code>UnicodeEncodeError</code>。所以「json 模块能处理孤代理」这句话只在 <code>ensure_ascii=True</code> 下成立；<code>ensure_ascii=False</code> 的用处一多，这坑迟早踩到。修法是在写入前 <code>s.encode("utf-8", errors="replace")</code> 或先做 <code>unicodedata.normalize</code>，不要指望 json 帮你检查。</p>
+<p><code>skipkeys=True</code> 和 <code>default=str</code> 这两个参数最危险的地方在于<strong>它们是「让程序先跑起来」的最短路径</strong>：一个 key 是元组的 dict 报错了，加 <code>skipkeys=True</code> 就好了；Decimal 不序列化报错了，加 <code>default=str</code> 就好了。数据静默变形，代码一条都没红。</p>
+<h2>七、本机语料：17,277 个 json 文件，7 个 HIGH</h2>
+<p>扫描范围：<code>AppData/Local/hermes</code>、<code>awesome-content-tools</code>、<code>Desktop</code>、<code>tt_track</code>，跳过 <code>node_modules/.git/__pycache__/.venv/venv/scratch/examples/samples</code>，单文件 ≤5MB。命令：</p>
+<pre><code>python tools/jsonrt/json_probe.py scan &lt;四个目录&gt; --skip node_modules,.git,__pycache__,.venv,venv,scratch,examples,samples
+</code></pre>
+<pre><code>files_scanned=17277  findings=1001  HIGH=7
+JSN003 (HIGH) x 7          # 解析失败
+JSN005 (LOW)  x 994        # \uXXXX 转义
+JSN001 (裸 NaN/Infinity)   = 0
+JSN002 (BOM)               = 0
+JSN004 (重复 key)          = 0
+JSN006 (非 UTF-8)          = 0
+</code></pre>
+<p>7 个解析失败逐条（都不是我的夹具）：</p>
+<table>
+<thead>
+<tr>
+<th>文件</th>
+<th>大小</th>
+<th>病因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hermes-agent/web/tsconfig.app.json</code></td>
+<td>1,135 B</td>
+<td><code>//</code> 注释（JSONC）</td>
+</tr>
+<tr>
+<td><code>hermes-agent/web/tsconfig.node.json</code></td>
+<td>653 B</td>
+<td><code>//</code> 注释（JSONC）</td>
+</tr>
+<tr>
+<td>vim <code>tutor/sv/vim-01-beginner.tutor.json</code></td>
+<td>1,867 B</td>
+<td>注释（JSONC）</td>
+</tr>
+<tr>
+<td>Lightroom <code>Dictionary/fr_fr/locale.json</code></td>
+<td>383 B</td>
+<td><code>Illegal trailing comma</code></td>
+</tr>
+<tr>
+<td><code>tt_track/a2_list_20261012.json</code></td>
+<td>50,176 B</td>
+<td><code>Unterminated string</code>（截断）</td>
+</tr>
+<tr>
+<td><code>tt_track/parsed_raw_erhao_20261023.json</code></td>
+<td>2,667 B</td>
+<td><code>Extra data</code>（文件开头是 <code>10 rows</code> 文本，根本不是 JSON）</td>
+</tr>
+<tr>
+<td><code>tt_track/raw_erhao_20261028.json</code></td>
+<td>51,061 B</td>
+<td><code>Invalid control character</code>（字符串里有真实换行）</td>
+</tr>
+</tbody>
+</table>
+<p>这 7 条里，前 4 个是<strong>被 json 当 json 用但不是 json 的文件</strong>（tsconfig 允许注释是 TypeScript 的共识，不怪它），后 3 个是<strong>写文件的过程被打断</strong>（半截、前面混了表头、字符串里带换行）——它们全都来自抓取脚本直接 <code>open(p,"w").write(s)</code> 落盘，没有落盘前先 parse 一遍。</p>
+<h3>一条自纠：grep 出来的 105 是字符串里的字</h3>
+<p>第一遍我用 <code>grep -E '(NaN|Infinity)'</code> 数含裸常量的文件，得 <strong>105 个</strong>。换成 <code>parse_constant</code> 钩子这个仪器重数：<strong>0 个</strong>。</p>
+<p>那 105 个全是字符串内容（比如日志里写了一句 <code>reject bool/NaN claim</code>）——<code>grep</code> 分不出「裸 token」和「引号里的字」，<code>parse_constant</code> 只在真正解码一个常量时才被调用。<strong>仪器选错，读数就多 105 条噪声</strong>。所以这个工具里 JSN001 的判据只认 <code>parse_constant</code>，不认正则。</p>
+<h2>八、八条落地规矩</h2>
+<ol>
+<li><strong>往返相等只对「类型 + 值」同时成立时才有意义</strong>，不要用它当通用不变量：NaN 恒不相等，元组/Decimal/日期/集合恒改形。</li>
+<li>写出去挂 <code>allow_nan=False</code>，读进来挂 <code>parse_constant=reject</code>。两边都挂，才叫拒绝非标准 token。</li>
+<li>跨语言交互时，<strong>浮点用字符串或整数传</strong>（<code>Decimal</code> 转 <code>str</code> 写明口径），ID 一律字符串（<code>9007199254740993</code> 在 node 里实测变成 <code>9007199254740992</code>）。</li>
+<li>读文件一律 <code>encoding="utf-8-sig"</code>（能兼容有/无 BOM），写文件一律显式 <code>encoding="utf-8"</code> 且 <code>ensure_ascii=False</code>。<strong>不要用 open 的默认编码</strong>，它在 <code>PYTHONUTF8=1</code> 和 <code>0</code> 下是两个世界。</li>
+<li>外部数据先 <code>json.loads</code> 再业务逻辑；落盘改成「先 parse 成对象 → 再 <code>dumps</code> 写」——直接 <code>write(text)</code> 是那 7 个 HIGH 的共性。</li>
+<li><code>skipkeys=True</code> 与 <code>default=str</code> 一律不用，改 <code>default=</code> 写显式序列化函数（Decimal → 字符串且标口径，datetime → ISO8601 且带时区）。</li>
+<li>重复 key 用 <code>object_pairs_hook</code> 检，只报「两次值不同」的。<code>{"a":1,"a":1}</code> 放行。</li>
+<li>深度：解析外部数据前先看第一层的形状（是对象还是数组）、不递归解析未设上限的输入；<code>sys.setrecursionlimit</code> 不是解药，3.14 的栈溢出是 C 层判的（<code>Stack overflow (used 1952 kB)</code>）。</li>
+</ol>
+<h2>九、工具与边界</h2>
+<pre><code>python tools/jsonrt/json_probe.py selftest                     # 48/48（3.14.9 与 3.11.15 各跑一次）
+python tools/jsonrt/json_probe.py roundtrip                    # 12 个值的往返电池
+python tools/jsonrt/json_probe.py tokens                       # 非标准 token 清单 + extra 读数
+python tools/jsonrt/json_probe.py scan &lt;dir&gt;... [--json out]   # JSN001-006，exit 0/2/3
+</code></pre>
+<p><strong>边界（明确不做的）</strong>：不做 RFC 一致性认证；不测 <code>orjson</code>/<code>ujson</code>/<code>simplejson</code>（它们的 NaN 策略和深度上限与本工具无关）；不评 schema（那是 jsonschema/JSON Schema 的事）；不覆写、不修文件，只报；<code>scan</code> 只读 ≤5MB 的 <code>*.json</code>，<code>.jsonl</code>/<code>.jsonc</code>/<code>.geojson</code> 不认；重复 key 只在 <code>object_pairs_hook</code> 下判，字符串里的 <code>"NaN"</code> 不算常量。</p>
+<p>最后一句：这篇文章里有两组数字是会被 CPython 小版本改掉的（递归上限、Cp936/UTF-8 默认值），它们不是规范的一部分。要复算，先跑 <code>selftest</code> 看你的版本长什么样。</p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
