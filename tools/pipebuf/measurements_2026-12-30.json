@@ -1,0 +1,131 @@
+{
+  "python": "3.11.15",
+  "platform": "win32",
+  "capacity": [
+    {
+      "chunk": 1,
+      "wait_s": 1.0,
+      "in_flight_max": 4097,
+      "blocked_before_target": true
+    },
+    {
+      "chunk": 512,
+      "wait_s": 1.0,
+      "in_flight_max": 280576,
+      "blocked_before_target": true
+    },
+    {
+      "chunk": 4096,
+      "wait_s": 1.0,
+      "in_flight_max": 339968,
+      "blocked_before_target": true
+    },
+    {
+      "chunk": 65536,
+      "wait_s": 1.0,
+      "in_flight_max": 1010844,
+      "blocked_before_target": true
+    }
+  ],
+  "boundary": [
+    {
+      "bytes": 169984,
+      "hung": true
+    },
+    {
+      "bytes": 339968,
+      "hung": true
+    },
+    {
+      "bytes": 509952,
+      "hung": true
+    },
+    {
+      "bytes": 679936,
+      "hung": true
+    }
+  ],
+  "flush_threshold": [
+    {
+      "written": 1024,
+      "visible_while_alive": 0,
+      "total": 1024
+    },
+    {
+      "written": 8191,
+      "visible_while_alive": 0,
+      "total": 8191
+    },
+    {
+      "written": 8192,
+      "visible_while_alive": 0,
+      "total": 8192
+    },
+    {
+      "written": 8193,
+      "visible_while_alive": 8193,
+      "total": 8193
+    },
+    {
+      "written": 16384,
+      "visible_while_alive": 16384,
+      "total": 16384
+    },
+    {
+      "written": 32768,
+      "visible_while_alive": 32768,
+      "total": 32768
+    },
+    {
+      "written": 16384,
+      "visible_while_alive": 16384,
+      "total": 16384,
+      "variant": "-u"
+    },
+    {
+      "written": 16384,
+      "visible_while_alive": 16384,
+      "total": 16384,
+      "variant": "PYTHONUNBUFFERED=1"
+    }
+  ],
+  "lost": [
+    {
+      "mode": "no_flush",
+      "stdout_bytes": 0,
+      "rc": 1
+    },
+    {
+      "mode": "flush",
+      "stdout_bytes": 100,
+      "rc": 1
+    },
+    {
+      "mode": "clean_exit",
+      "stdout_bytes": 100,
+      "rc": 0
+    }
+  ],
+  "deadlock": [
+    {
+      "total_expected": 8388608,
+      "hung": true,
+      "waited_s": 3.0
+    },
+    {
+      "total_expected": 1024,
+      "hung": false,
+      "waited_s": 0.06
+    },
+    {
+      "bytes": 8388608,
+      "expected": 8388608,
+      "seconds": 0.073,
+      "lost": 0
+    }
+  ],
+  "buffering": {
+    "stdout_after_clean_exit": 5,
+    "stderr": "isatty=False line_buffering=False write_through=False raw=FileIO"
+  }
+}
