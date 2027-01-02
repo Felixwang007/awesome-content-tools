@@ -1,0 +1,240 @@
+{
+  "parse": {
+    "fromisoformat": {
+      "2026-01-02T03:04:05Z": "datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)",
+      "2026-01-02T03:04:05.123456Z": "datetime.datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=datetime.timezone.utc)",
+      "2026-01-02 03:04:05": "datetime.datetime(2026, 1, 2, 3, 4, 5)",
+      "2026-01-02": "datetime.datetime(2026, 1, 2, 0, 0)",
+      "20260102T030405": "datetime.datetime(2026, 1, 2, 3, 4, 5)",
+      "2026-01-02T03:04:05.123456789": "datetime.datetime(2026, 1, 2, 3, 4, 5, 123456)",
+      "2026-W01-1": "datetime.datetime(2025, 12, 29, 0, 0)",
+      "2026-01-02T03": "datetime.datetime(2026, 1, 2, 3, 0)",
+      "2026-01-02T03:04:05+0800": "datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(seconds=28800)))",
+      "2026-01-02T03:04:05+08:00": "datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(seconds=28800)))",
+      "2026-01-02T03:04:05+08": "datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(seconds=28800)))",
+      "2026-02-30T00:00:00": {
+        "error": "ValueError",
+        "msg": "day 30 must be in range 1..28 for month 2 in year 2026"
+      },
+      "": {
+        "error": "ValueError",
+        "msg": "Invalid isoformat string: ''"
+      }
+    },
+    "strptime": {
+      "'2026-1-2' | %Y-%m-%d": "datetime.datetime(2026, 1, 2, 0, 0)",
+      "'2026-01-02 extra' | %Y-%m-%d": {
+        "error": "ValueError",
+        "msg": "unconverted data remains:  extra"
+      },
+      "'2026-02-30' | %Y-%m-%d": {
+        "error": "ValueError",
+        "msg": "day 30 must be in range 1..28 for month 2 in year 2026"
+      },
+      "'2026-13-01' | %Y-%m-%d": {
+        "error": "ValueError",
+        "msg": "time data '2026-13-01' does not match format '%Y-%m-%d'"
+      },
+      "'23:59:60' | %H:%M:%S": {
+        "error": "ValueError",
+        "msg": "second must be in 0..59, not 60"
+      },
+      "' 2026-01-02' | %Y-%m-%d": {
+        "error": "ValueError",
+        "msg": "time data ' 2026-01-02' does not match format '%Y-%m-%d'"
+      },
+      "'0102' | %m%d": "datetime.datetime(1900, 1, 2, 0, 0)",
+      "'0229' | %m%d": {
+        "error": "ValueError",
+        "msg": "day 29 must be in range 1..28 for month 2 in year 1900"
+      },
+      "'2026-01-02T03:04:05,123' | %Y-%m-%dT%H:%M:%S.%f": {
+        "error": "ValueError",
+        "msg": "time data '2026-01-02T03:04:05,123' does not match format '%Y-%m-%dT%H:%M:%S.%f'"
+      },
+      "'2026-01-02T03:04:05Z' | %Y-%m-%dT%H:%M:%S%z": "datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)"
+    },
+    "strptime_warnings": [
+      "DeprecationWarning"
+    ]
+  },
+  "epoch": {
+    "python": "3.14.9",
+    "platform": "win32",
+    "local_utcoffset_h": 8.0,
+    "naive_2027_newyear_timestamp": 1798732800.0,
+    "naive_2027_newyear_as_utc": "2026-12-31T16:00:00+00:00",
+    "aware_utc_1970_plus_1s": 1.0,
+    "naive_1969_12_31": {
+      "error": "OSError",
+      "msg": "[Errno 22] Invalid argument"
+    },
+    "naive_9999": {
+      "error": "OSError",
+      "msg": "[Errno 22] Invalid argument"
+    },
+    "windows_1970_blind_spot": {
+      "first_ok": "1970-01-02 08:00:00",
+      "ts": 86400.0,
+      "mktime_same_tuple": 86400.0
+    },
+    "fromtimestamp_zero": "1970-01-01T08:00:00",
+    "fromtimestamp_zero_utc": "1970-01-01T00:00:00+00:00",
+    "utcnow_warning": [
+      "DeprecationWarning"
+    ],
+    "utcfromtimestamp_warning": [
+      "DeprecationWarning"
+    ]
+  },
+  "compare": {
+    "naive_eq_aware": false,
+    "naive_lt_aware": {
+      "error": "TypeError",
+      "msg": "can't compare offset-naive and offset-aware datetimes"
+    },
+    "naive_sub_aware": {
+      "error": "TypeError",
+      "msg": "can't subtract offset-naive and offset-aware datetimes"
+    },
+    "sorted_mixed": {
+      "error": "TypeError",
+      "msg": "can't compare offset-naive and offset-aware datetimes"
+    },
+    "same_instant_eq": true,
+    "same_instant_same_hash": true,
+    "isoformat_differs": [
+      "2026-01-02T10:00:00+08:00",
+      "2026-01-02T02:00:00+00:00"
+    ],
+    "lexicographic_order": [
+      "2026-01-02T01:00:00+08:00",
+      "2026-01-01T20:00:00+00:00"
+    ],
+    "lex_less_than": false,
+    "parsed_less_than": true,
+    "date_eq_datetime": false,
+    "date_lt_datetime": {
+      "error": "TypeError",
+      "msg": "'<' not supported between instances of 'datetime.date' and 'datetime.datetime'"
+    }
+  },
+  "zone": {
+    "tzdata_installed": false,
+    "zoneinfo_available": false,
+    "error": {
+      "type": "ZoneInfoNotFoundError",
+      "msg": "'No time zone found with key America/New_York'"
+    }
+  },
+  "calendar": {
+    "week_systems": {
+      "2026-01-01": {
+        "weekday": 3,
+        "isoweekday": 4,
+        "pct_w": "4",
+        "pct_W": "00",
+        "pct_U": "00",
+        "pct_V": "01",
+        "pct_G": "2026",
+        "iso": [
+          2026,
+          1,
+          4
+        ]
+      },
+      "2026-01-04": {
+        "weekday": 6,
+        "isoweekday": 7,
+        "pct_w": "0",
+        "pct_W": "00",
+        "pct_U": "01",
+        "pct_V": "01",
+        "pct_G": "2026",
+        "iso": [
+          2026,
+          1,
+          7
+        ]
+      },
+      "2026-01-05": {
+        "weekday": 0,
+        "isoweekday": 1,
+        "pct_w": "1",
+        "pct_W": "01",
+        "pct_U": "01",
+        "pct_V": "02",
+        "pct_G": "2026",
+        "iso": [
+          2026,
+          2,
+          1
+        ]
+      },
+      "2026-12-31": {
+        "weekday": 3,
+        "isoweekday": 4,
+        "pct_w": "4",
+        "pct_W": "52",
+        "pct_U": "52",
+        "pct_V": "53",
+        "pct_G": "2026",
+        "iso": [
+          2026,
+          53,
+          4
+        ]
+      },
+      "2027-01-01": {
+        "weekday": 4,
+        "isoweekday": 5,
+        "pct_w": "5",
+        "pct_W": "00",
+        "pct_U": "00",
+        "pct_V": "53",
+        "pct_G": "2026",
+        "iso": [
+          2026,
+          53,
+          5
+        ]
+      },
+      "2027-01-04": {
+        "weekday": 0,
+        "isoweekday": 1,
+        "pct_w": "1",
+        "pct_W": "01",
+        "pct_U": "01",
+        "pct_V": "01",
+        "pct_G": "2027",
+        "iso": [
+          2027,
+          1,
+          1
+        ]
+      }
+    },
+    "feb28_plus1_2026": "2026-03-01",
+    "feb28_plus1_2028": "2028-02-29",
+    "jan31_plus_30d": "2026-03-02",
+    "jan31_replace_month_2": {
+      "error": "ValueError",
+      "msg": "day 31 must be in range 1..28 for month 2 in year 2026"
+    },
+    "monthrange_2026_02": 28,
+    "time_daylight": 0,
+    "time_timezone": -28800,
+    "time_tzname": [
+      "中国标准时间",
+      "中国夏令时"
+    ]
+  },
+  "strftime": {
+    "platform": "win32",
+    "pct-format": "{'error': 'ValueError', 'msg': 'Invalid format string'}",
+    "pct_e": "' 2'",
+    "pct_hash_d": "'2'",
+    "iso": "2026-01-02T03:04:05",
+    "pctZ_naive": "''"
+  }
+}

@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>datetime(2027,1,1).timestamp() 记下的是 2026 年 12 月 31 日 16 点：Agent 的日期时间六道边界</title>
+    <meta name="description" content="2027-01-02 本机实测（Windows 11 10.0.28000 本地时区 UTC+8，CPython 3.11.15 与 3.14.9，工具 tools/timecal/time_probe.py selftest 各 30/30 与 32/32，退出码 0/2/3/1）：①naive timestamp 用本地时区：datetime(2027,1,1).timestamp()=1798732800 反解成 UTC 是 2026-12-31T16:00:00Z，差 8 小时；aware UTC 1970-01-01 00:00:01 得 1.0。②Windows 有 86,400 秒盲区：本地 1970-01-01 00:00 到 1970-01-02 07:59 naive .timestamp() 全抛 OSError errno 22，1970-01-02 08:00 才返回 86400.0，同刻 time.mktime 返回 0.0/82800.0 正常；TZ=UTC0 复测边界平移到 1970-01-02 00:00，暴露真实条件是 epoch<86400。③naive 与 aware 混用：== 静默 False，<、减法、sorted 抛 TypeError；同一瞬间不同偏移 == 与 hash 都相等但 isoformat 两行字；带偏移 ISO 串字典序撒谎（2026-01-02T01:00:00+08:00 < 2026-01-01T20:00:00Z 字符串说 False，解析后 True）。④fromisoformat 收 Z/基本格式/+08，纳秒 .123456789 静默截断成 .123456，2026-W01-1 解成 2025-12-29（字符串年份 2026 全被归错桶）；strptime 收单位数月日，拒尾部文本/2月30日/闰秒 23:59:60/逗号小数，%m%d 无年补 1900 且闰日 0229 必炸，3.14 发 DeprecationWarning。⑤zoneinfo 在 Windows 靠 tzdata 包：3.14.9 缺 tzdata 抛 ZoneInfoNotFoundError，3.11.15 装 2025.3 正常；DST gap/ambiguous fold 差 1 小时（02:30 fold0 07:30Z fold1 06:30Z），timedelta(days=1) 跨夏令时墙钟 24h 实地只过 23h；time.daylight=0 但 tzname 仍有「中国夏令时」。⑥周编号三分：2026-01-01 %W=00 而 %V=01，2027-01-01 %G=2026 %V=53 用 %Y 拼出 2027-W53 是错年；日期 1月31日 replace(month=2) ValueError；strftime %-d 在 Windows 抛 ValueError，%#d 仅 Windows 支持，naive %Z%z 静默空串。六条落地规矩 + 门禁判据 + 九条边界声明。">
+    <meta name="keywords" content="datetime,timezone,timestamp,fromisoformat,strptime,strftime,zoneinfo,tzdata,ZoneInfoNotFoundError,UTC,UTC+8,本地时区,naive,aware,offset-naive,offset-aware,TypeError,DeprecationWarning,utcnow,utcfromtimestamp,1970,epoch,errno 22,OSError,Windows,时间戳,时区,夏令时,DST,fold,gap,ambiguous,timedelta,days=1,23小时,weekday,isoweekday,isocalendar,ISO 周,%W,%U,%V,%G,%Y,跨年,2026-W01-1,2025-12-29,纳秒,微秒,截断,leap day,闰年,闰日,0229,1900,monthrange,replace(month=),月末,%m%d,%z,%Z,%-d,%#d,%e,平台方言,parsedate_to_datetime,RFC 2822,HTTP date,ISO 8601,排序,字典序,hash,set,去重,日志时间,时间解析,时间比较,Agent 时间处理,time_probe,selftest,Python 3.14,Python 3.11,行为变更,日期时间,时钟,时区感知">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://felixwang007.github.io/awesome-content-tools/articles/agent-datetime-timezone-boundaries-guide.html">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #0f0f1a; color: #e0e0e0; line-height: 1.8; }
+        .container { max-width: 780px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 1.9em; color: #fff; margin-bottom: 16px; line-height: 1.4; }
+        h2 { font-size: 1.4em; color: #8b8bf0; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 2px solid #2a2a5a; }
+        h3 { font-size: 1.15em; color: #fff; margin: 28px 0 12px; }
+        p { margin-bottom: 16px; color: #c8c8d8; }
+        a { color: #8b8bf0; text-decoration: none; }
+        a:hover { color: #a29bfe; }
+        blockquote { border-left: 4px solid #6c5ce7; background: #1a1a35; padding: 12px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; color: #b0b0d0; }
+        code { background: #1a1a35; padding: 2px 8px; border-radius: 4px; font-size: 0.9em; color: #a29bfe; }
+        pre { background: #1a1a35; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+        pre code { background: none; padding: 0; color: #e0e0e0; }
+        ul, ol { padding-left: 24px; margin-bottom: 16px; color: #c8c8d8; }
+        li { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
+        th, td { border: 1px solid #2a2a5a; padding: 10px 14px; text-align: left; }
+        th { background: #1a1a35; color: #fff; }
+        hr { border: none; border-top: 1px solid #2a2a5a; margin: 32px 0; }
+        .back { display: inline-block; margin-bottom: 24px; color: #6c5ce7; font-size: 0.9em; }
+        .footer { text-align: center; padding: 40px 20px; color: #555; font-size: 0.85em; border-top: 1px solid #1a1a35; margin-top: 40px; }
+        .footer a { color: #8b8bf0; text-decoration: none; }
+        strong { color: #fff; }
+        em { color: #a29bfe; }
+        @media (max-width: 768px) { .container { padding: 24px 16px; } h1 { font-size: 1.5em; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back" href="../index.html">← 返回导航站首页</a>
+<h1><code>datetime(2027,1,1).timestamp()</code> 记下的是 2026 年 12 月 31 日 16 点：Agent 的日期时间六道边界</h1>
+<p>Agent 处理时间的方式来来去去就这几个动作：把日志里那行时间字符串解析成对象、把对象存成时间戳、比较两个时间谁先谁后、按本地时区显示给人看、算「三天后」是哪天。每一动作都有一半的行为是「不报错但改了值」——<strong>不报错的错最容易活进数据库，然后在下一个月末的对账里炸出来</strong>。</p>
+<p>下面每个读数都是 2027-01-02 在本机（Windows 11 <code>10.0.28000</code>，本地时区 UTC+8 中国标准时间，CPython 3.11.15 与 3.14.9）真实跑出来的。工具 <code>tools/timecal/time_probe.py</code>，<code>selftest</code> 两版各 <strong>30/30</strong> 与 <strong>32/32</strong>（差异来自 tzdata 与 DeprecationWarning 两处，工具按实际环境断言），退出码 <code>0</code>=全部断言通过 / <code>2</code>=有断言失败 / <code>3</code>=无可观测输入 / <code>1</code>=用法错。</p>
+<h2>一、<code>fromisoformat</code> 收的比你想的多，也悄悄改一个值</h2>
+<p>13 个样本，两个版本结果完全一致：</p>
+<table>
+<thead>
+<tr>
+<th>输入</th>
+<th><code>datetime.fromisoformat</code> 结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>2026-01-02T03:04:05Z</code></td>
+<td>2026-01-02 03:04:05+00:00（<code>Z</code> 直接认，不用像 <code>strptime</code> 那样准备 <code>%z</code>）</td>
+</tr>
+<tr>
+<td><code>20260102T030405</code></td>
+<td>2026-01-02 03:04:05（连字符全省、基本格式也收）</td>
+</tr>
+<tr>
+<td><code>2026-01-02T03</code></td>
+<td>2026-01-02 03:00:00（只给小时也收）</td>
+</tr>
+<tr>
+<td><code>2026-01-02T03:04:05+08</code></td>
+<td>2026-01-02 03:04:05+08:00（<code>+08</code> 没有分钟也收）</td>
+</tr>
+<tr>
+<td><code>2026-01-02T03:04:05+0800</code></td>
+<td>同上（无冒号偏移也收）</td>
+</tr>
+<tr>
+<td><code>2026-01-02T03:04:05.123456789</code></td>
+<td>2026-01-02 03:04:05.<strong>123456</strong>（纳秒被截断成微秒，向下丢，不四舍五入）</td>
+</tr>
+<tr>
+<td><code>2026-W01-1</code></td>
+<td><strong>2025-12-29 00:00:00</strong></td>
+</tr>
+<tr>
+<td><code>2026-02-30T00:00:00</code></td>
+<td><code>ValueError: day is out of range for month</code></td>
+</tr>
+<tr>
+<td><code>""</code></td>
+<td><code>ValueError: Invalid isoformat string: ''</code></td>
+</tr>
+</tbody>
+</table>
+<p>两格值得单独说：</p>
+<p><strong>第一，<code>2026-W01-1</code> 字符串以 2026 开头，解出来是 2025-12-29。</strong> 这是 ISO 周日期：周是从周一开始的，2026 年 W01 的周一落在上一年。<strong>如果日志/文件名按字符串里的年份分组（<code>s[:4]</code>），1 月头几天会全被归到错误的年份桶里</strong>，而且这种错只在跨年那一周出现——平时测不出来。</p>
+<p><strong>第二，纳秒不是「报错」也不是「四舍五入」，是静默截断</strong>：<code>.123456789</code> 存进来是 <code>.123456</code>（丢 789 纳秒）。反过来 <code>isoformat()</code> 输出永远是 6 位微秒或 0 位，不会出现 9 位——<strong>如果对端系统靠字符串比较做幂等键，微秒以下的信息一开始就没进来</strong>。</p>
+<p><code>email.utils.parsedate_to_datetime</code> 是另一把尺：RFC 2822 的 <code>Thu, 02 Jan 2026 03:04:05 -0800</code> 能解成带 <code>-08:00</code> 的 aware 对象，但<strong>没有时区字段的 <code>Thu, 01 Jan 1970 00:00:00</code> 会返回一个 naive 对象而不报错</strong>；喂它 ISO 格式（<code>2026-01-02 03:04:05</code>）直接 <code>ValueError: Invalid date value or format</code>。HTTP 头用这把，日志用 ISO 那把，两把不通用。</p>
+<h2>二、<code>strptime</code>：宽松到单位数月日，却在三处必炸</h2>
+<table>
+<thead>
+<tr>
+<th>输入 + 格式</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"2026-1-2"</code> / <code>%Y-%m-%d</code></td>
+<td>✅ 2026-01-02（月日不补零也收）</td>
+</tr>
+<tr>
+<td><code>" 2026-01-02"</code> / <code>%Y-%m-%d</code></td>
+<td>✅（前导空格也收）</td>
+</tr>
+<tr>
+<td><code>"2026-01-02 extra"</code> / <code>%Y-%m-%d</code></td>
+<td>❌ <code>ValueError</code>（尾部多余文本拒收）</td>
+</tr>
+<tr>
+<td><code>"2026-02-30"</code> / <code>%Y-%m-%d</code></td>
+<td>❌ <code>ValueError: day is out of range for month</code></td>
+</tr>
+<tr>
+<td><code>"2026-13-01"</code> / <code>%Y-%m-%d</code></td>
+<td>❌ <code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>"23:59:60"</code> / <code>%H:%M:%S</code></td>
+<td>❌ <code>ValueError: second must be in 0..59, not 60</code>（闰秒解析不了）</td>
+</tr>
+<tr>
+<td><code>"2026-01-02T03:04:05,123"</code> / <code>%Y-%m-%dT%H:%M:%S.%f</code></td>
+<td>❌ 逗号小数拒收（ISO 允许逗号，<code>strptime</code> 不认，得换 <code>fromisoformat</code>）</td>
+</tr>
+<tr>
+<td><code>"2026-01-02T03:04:05Z"</code> / <code>%Y-%m-%dT%H:%M:%S%z</code></td>
+<td>✅ <code>+00:00</code></td>
+</tr>
+<tr>
+<td><code>"0102"</code> / <code>%m%d</code></td>
+<td>✅ 但补的是 <strong>1900 年</strong></td>
+</tr>
+<tr>
+<td><code>"0229"</code> / <code>%m%d</code></td>
+<td>❌ <code>day 29 must be in range 1..28 for month 2 in year 1900</code></td>
+</tr>
+</tbody>
+</table>
+<p>最后两行是同一个坑：<strong>没写年份时 <code>strptime</code> 默认 1900 年，而 1900 不是闰年</strong>，所以「只有月日的生日」里 2 月 29 日永远解析失败。3.14.9 对此还发 <code>DeprecationWarning</code>（3.11.15 不发，字符串为：<code>Parsing dates involving a day of month without a year specified is ambiguous and fails to parse leap day. The default behavior will change in Python 3.15 ...</code>）——<strong>这行警告之前它已经静默跑了很多年</strong>，3.15 之后要么直接抛要么换默认年，两种都会改掉老代码的读数。</p>
+<h2>三、naive 的 <code>.timestamp()</code> 用的是本地时区，Windows 还有 86,400 秒盲区</h2>
+<p>先看最日常的一行：</p>
+<pre><code class="language-python">&gt;&gt;&gt; datetime(2027, 1, 1).timestamp()
+1798732800.0        # 反解成 UTC → 2026-12-31T16:00:00+00:00
+</code></pre>
+<p>在 UTC+8 的机器上，<strong>「本地元旦零点」被当成了「UTC 前一天下午四点」</strong>。如果你把 <code>datetime.utcnow()</code>/<code>datetime.now()</code> 的 naive 结果直接 <code>timestamp()</code> 存库，存进去的数和 UTC 差 8 小时；若另一台机器是 UTC 时区，同一份代码存进去的又是另一个数——<strong>同一个 naive 字面量在两个时区有两对不同的值</strong>。</p>
+<p>aware 就好：<code>datetime(1970,1,1,0,0,1,tzinfo=timezone.utc).timestamp()</code> → <code>1.0</code>。两把尺的差别不在算法而在「naive 会去问系统时区」。</p>
+<p><strong>Windows 上还有更硬的墙</strong>：naive <code>.timestamp()</code> 在 1970 年开头直接抛异常，aware 不抛。实测逐分钟扫：</p>
+<table>
+<thead>
+<tr>
+<th>本地时间（UTC+8）</th>
+<th>naive <code>.timestamp()</code></th>
+<th>同一 tuple 的 <code>time.mktime</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1970-01-01 00:00</td>
+<td>❌ <code>OSError: [Errno 22] Invalid argument</code></td>
+<td>同刻抛错</td>
+</tr>
+<tr>
+<td>1970-01-01 08:00（= epoch 0）</td>
+<td>❌ <code>OSError errno 22</code></td>
+<td>✅ <code>0.0</code></td>
+</tr>
+<tr>
+<td>1970-01-02 07:00</td>
+<td>❌ <code>OSError errno 22</code></td>
+<td>✅ <code>82800.0</code></td>
+</tr>
+<tr>
+<td><strong>1970-01-02 08:00</strong></td>
+<td>✅ <code>86400.0</code></td>
+<td>✅ <code>86400.0</code></td>
+</tr>
+<tr>
+<td>1969-12-31 23:00</td>
+<td>❌ <code>OSError errno 22</code></td>
+<td>❌</td>
+</tr>
+</tbody>
+</table>
+<p>把 <code>TZ=UTC0</code> 再跑一遍，边界跟着时区平移，暴露了真正的条件：<strong>前半段 <code>0.0 ≤ epoch &lt; 86400.0</code> 这一段（UTC 1970-01-01 整个第一天，86,400 秒）在 Windows 上从 naive 对象走不到</strong>——<code>datetime.timestamp()</code> 抛 <code>OSError errno 22</code>，而 <code>time.mktime()</code> 对同一 tuple 返回 <code>0.0</code>。另外 <code>datetime(9999,12,31,23).timestamp()</code> 在 Windows 也是 <code>OSError errno 22</code>。<code>datetime(1970,1,1,9).astimezone()</code> 同样抛 OSError（内部要走本地换算）。</p>
+<p>两个可复算的旁证：<code>datetime.fromtimestamp(0)</code> → <code>1970-01-01T08:00:00</code>（本地），<code>datetime.fromtimestamp(0, timezone.utc)</code> → <code>1970-01-01T00:00:00+00:00</code>。<strong>「epoch 0 一定是 1970-01-01 00:00」只对 UTC 那把尺成立</strong>。</p>
+<p>最后，<code>datetime.utcnow()</code> 与 <code>datetime.utcfromtimestamp(0)</code> 在 3.14.9 发 <code>DeprecationWarning</code>，3.11.15 不发。它们返回的还有是 naive 对象——<strong>用了它省下的那 8 小时，会在下一次和 aware 比较时原样还回来</strong>（见下一节）。</p>
+<h2>四、naive 和 aware 混在一起：<code>==</code> 说 False，<code>&lt;</code> 直接抛</h2>
+<pre><code class="language-python">naive = datetime(2026,1,1)
+aware = datetime(2026,1,1, tzinfo=timezone.utc)
+naive == aware      # False   ← 静默，不报错
+naive &lt;  aware      # TypeError: can't compare offset-naive and offset-aware datetimes
+aware - naive       # TypeError
+sorted([naive, aware])  # TypeError
+</code></pre>
+<p>这个不对称是这里最贵的一格：<strong><code>==</code> 不抛，它返回 False</strong>。所以「这个时间对不对」的断言（<code>assert saved == expected</code>）在 naive/aware 混用时会安静地失败或（反过来 <code>!=</code> 时）安静地通过；一模一样的混用放到 <code>sorted()</code> 或 <code>&lt;</code> 里才会当场报错。<strong>你写测试时用 <code>==</code>，线上你写 <code>ORDER BY</code> 或 <code>min()</code>——两边看到的是不同的结果</strong>。</p>
+<p>同一个瞬间、不同偏移，相等性和哈希都对，但字符串不一样：</p>
+<pre><code class="language-python">a = datetime.fromisoformat(&quot;2026-01-02T10:00:00+08:00&quot;)
+b = datetime.fromisoformat(&quot;2026-01-02T02:00:00Z&quot;)
+a == b            # True
+hash(a) == hash(b)  # True
+a.isoformat(), b.isoformat()   # '2026-01-02T10:00:00+08:00' , '2026-01-02T02:00:00+00:00'
+</code></pre>
+<p><strong>它们能对进同一格 set/dict，但存成字符串是两行字</strong>——所以「按 ISO 字符串去重」和「按 datetime 去重」在两个偏移混入时给的答案不一样。</p>
+<p>比字符串大小更常见的错：<strong>对带偏移的 ISO 串直接 <code>&lt;</code> 比较</strong>。实测这一对：</p>
+<pre><code class="language-python">la = &quot;2026-01-02T01:00:00+08:00&quot;   # 2026-01-01 17:00 UTC
+lb = &quot;2026-01-01T20:00:00Z&quot;        # 2026-01-01 20:00 UTC
+la &lt; lb        # False —— 字典序说 la 更晚（因为 &quot;01-02&quot; &gt; &quot;01-01&quot;）
+datetime.fromisoformat(la) &lt; datetime.fromisoformat(lb)   # True —— 真实顺序
+</code></pre>
+<p><strong>字典序在跨日偏移上是会撒谎的，撒起来还很安静</strong>（这个比较不抛异常）。日志按字符串 sort 后看起来有序，其实乱。<code>date(2026,1,1) == datetime(2026,1,1)</code> 也是静默 False，<code>&lt;</code> 抛 TypeError——又是一个只有 <code>==</code> 不吭声的家族。</p>
+<h2>五、<code>ZoneInfo</code> 不是标准库自带的，DST 的三种读数这台机器全测不到</h2>
+<p><strong>同一个代码，两个解释器两种命运</strong>：3.14.9 上 <code>ZoneInfo("America/New_York")</code> → <code>ZoneInfoNotFoundError: No time zone found with key America/New_York</code>；3.11.15（venv 里装了 <code>tzdata</code> 2025.3）正常。Windows 没有系统级 IANA 时区库，<strong><code>zoneinfo</code> 在 Windows 上是「装了 tzdata 包才有」</strong>；<code>import zoneinfo</code> 成功不代表 <code>ZoneInfo("Asia/Shanghai")</code> 能过。做三件事可以挡住：部署清单里钉 <code>tzdata</code>、启动时对目标 key 试构造一次、别把 <code>ZoneInfoNotFoundError</code> 捕获成「忽略时区」。</p>
+<p><code>tzdata</code> 装上以后，夏令时那两个缺口才看得见（2026 美国）：</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2026-03-08 02:30（<code>fold=0</code> / <code>fold=1</code>）</td>
+<td>UTC <strong>07:30</strong> / <strong>06:30</strong> —— 这分钟在America/New_York 里不存在，但两个 fold 都给出确定值，差 1 小时</td>
+</tr>
+<tr>
+<td>2026-11-01 01:30（<code>fold=0</code> / <code>fold=1</code>）</td>
+<td>UTC <strong>05:30</strong> / <strong>06:30</strong> —— 这分钟出现两次，相差 1 小时</td>
+</tr>
+<tr>
+<td><code>before + timedelta(days=1)</code> 跨 3-08</td>
+<td>墙钟差 <strong>24.0 h</strong>，真实经过 <strong>23.0 h</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong><code>+ timedelta(days=1)</code> 在时区感知对象上不是加 24 小时</strong>——它加的是日历天，UTC 只走 23 小时。要求「24 小时后」得用 <code>+ timedelta(hours=24)</code> 或直接对 timezone.utc 做算术。<code>fold</code> 不传默认 0，gap 里选哪个值没有对有错：<strong>这正是为什么这类值必须连偏移一起存</strong>（存 <code>2026-03-08T02:30-05:00</code> 还是 <code>-04:00</code> 是两条不同的历史，只存 naive 的那个没得还原）。</p>
+<p>本地这台机器（中国）测不到 DST，但有两个容易读错的数：<code>time.daylight == 0</code>，而 <code>time.tzname</code> 依然是 <code>('中国标准时间', '中国夏令时')</code>——<strong>第二个名字存在不等于现在有夏令时</strong>（中国 1991 年就取消了），判据是 <code>time.daylight</code>（或 <code>datetime</code>.astimezone().dst()<code>）而不是 tzname 的长度。</code>time.timezone == -28800<code>是反向符号（西为正），</code>utcoffset()` 给的是 +8 小时。</p>
+<h2>六、周序号与月末：三种周编号互不相等，一月最后一天不能 <code>replace(month=2)</code></h2>
+<table>
+<thead>
+<tr>
+<th>日期</th>
+<th><code>weekday()</code></th>
+<th><code>isoweekday()</code></th>
+<th><code>%w</code></th>
+<th><code>%W</code></th>
+<th><code>%U</code></th>
+<th><code>%V</code></th>
+<th><code>%G</code></th>
+<th><code>isocalendar()</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2026-01-01（Thu）</td>
+<td>3</td>
+<td>4</td>
+<td>4</td>
+<td><strong>00</strong></td>
+<td><strong>00</strong></td>
+<td><strong>01</strong></td>
+<td>2026</td>
+<td>(2026, 1, 4)</td>
+</tr>
+<tr>
+<td>2026-01-04（Sun）</td>
+<td>6</td>
+<td>7</td>
+<td><strong>0</strong></td>
+<td>00</td>
+<td>01</td>
+<td>01</td>
+<td>2026</td>
+<td>(2026, 1, 7)</td>
+</tr>
+<tr>
+<td>2026-12-31（Thu）</td>
+<td>3</td>
+<td>4</td>
+<td>4</td>
+<td><strong>52</strong></td>
+<td>52</td>
+<td><strong>53</strong></td>
+<td>2026</td>
+<td>(2026, 53, 4)</td>
+</tr>
+<tr>
+<td>2027-01-01（Fri）</td>
+<td>4</td>
+<td>5</td>
+<td>5</td>
+<td>00</td>
+<td>00</td>
+<td><strong>53</strong></td>
+<td><strong>2026</strong></td>
+<td>(2026, 53, 5)</td>
+</tr>
+</tbody>
+</table>
+<p>三个坑一起摆在这里：</p>
+<ol>
+<li><strong><code>weekday()</code> 周一=0，<code>isoweekday()</code> 周一=1，<code>%w</code> 周日=0</strong>。同一个 <code>strftime</code> 的 <code>%w</code> 和其它格式的周编号基准还相反——「<code>d.weekday() == 6</code> 是周日还是周六」取决于你用的是哪一个函数，没有约定俗成。</li>
+<li><strong><code>%W</code>/<code>%U</code> 不是 ISO 周</strong>：2026-01-01 用 <code>%W</code> 是 <code>00</code>（第一个周一之前算第 0 周），用 ISO 的 <code>%V</code> 是 <code>01</code>。跨年时更狠：<strong>2027-01-01 的 <code>%G</code>-<code>%V</code> 是「2026 年第 53 周」，但用 <code>%Y-%V</code> 拼出来是「2027-53」——同一分量、不同年</strong>。要拿 ISO 周标签就只能 <code>%G-W%V</code> 或直接 <code>d.isocalendar()</code>，不要用 <code>%Y</code>。</li>
+<li>年末 2026-12-31 有一个周是「ISO 53 周」，<code>%W</code> 说是 52——<strong>按 <code>%W</code> 分组，最后一周会和上周并在一起</strong>。</li>
+</ol>
+<p>日历算术也一样直白：</p>
+<table>
+<thead>
+<tr>
+<th>表达式</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>date(2026,2,28) + timedelta(days=1)</code></td>
+<td>2026-03-01</td>
+</tr>
+<tr>
+<td><code>date(2028,2,28) + timedelta(days=1)</code></td>
+<td>2028-02-29（闰年）</td>
+</tr>
+<tr>
+<td><code>date(2026,1,31).replace(month=2)</code></td>
+<td>❌ <code>ValueError: day is out of range for month</code>——「加一个月」不是 <code>replace</code></td>
+</tr>
+<tr>
+<td><code>date(2026,1,31) + timedelta(days=30)</code></td>
+<td>2026-03-02（不是「二月底」也不是「三月一号」）</td>
+</tr>
+</tbody>
+</table>
+<p>要算月末只能拿 <code>calendar.monthrange(y, m)[1]</code>，或者取「下月 1 号当天减 1 天」：<code>(date(2026,3,1) - timedelta(days=1)).day == 28</code>。<strong>「三个月后/上个月同一天」这类需求在任何语言里都没有 <code>replace</code> 能答对。</strong></p>
+<h2>七、<code>strftime</code> 的补零开关本身是平台方言</h2>
+<pre><code class="language-python">&gt;&gt;&gt; datetime(2026,1,2,3,4,5).strftime(&quot;%-d&quot;)   # Windows 上
+ValueError: Invalid format string
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>格式</th>
+<th>Windows 11 (3.14.9 / 3.11.15)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>%-d</code>（去前导零，POSIX/glibc 扩展）</td>
+<td>❌ <code>ValueError: Invalid format string</code></td>
+</tr>
+<tr>
+<td><code>%e</code>（空格补位）</td>
+<td>✅ <code>' 2'</code></td>
+</tr>
+<tr>
+<td><code>%#d</code>（Windows CRT 的「去零」）</td>
+<td>✅ <code>'2'</code>（Linux 上 <code>%#d</code> 是未定义格式）</td>
+</tr>
+<tr>
+<td>naive 对象的 <code>%Z%z</code></td>
+<td>✅ 但产出<strong>空字符串</strong>，不报错</td>
+</tr>
+</tbody>
+</table>
+<p><strong><code>%-d</code> 在 Windows 上不是「不支持数字」而是直接抛 ValueError</strong>——同一行在 macOS/Linux 跑得出 <code>2</code>，在 Windows 上把整个脚本打挂。跨平台要空格/去零，用 <code>f"{d.day}"</code> 或 <code>str(d.day)</code>，别用润色标志位。最后一行也记一下：naive 对象上 <code>%Z%z</code> <strong>静默返回空串</strong>——日志里那行时间戳没有偏移，看着正常，其实是空的，<code>grep</code> 也看不出。</p>
+<h2>八、六条落地规矩</h2>
+<ol>
+<li><strong>解析一律走 <code>fromisoformat</code>（3.11+），不要自己拼 <code>strptime</code> 格式串</strong>——<code>Z</code>、<code>+08</code>、基本格式、周日期它都认，逗号小数它认而 <code>strptime</code> 不认。唯一要记的是「周日期会跨年」和「纳秒截断」。</li>
+<li><strong>存储只存两种：带偏移的 ISO 串（<code>2026-01-02T03:04:05+08:00</code>）或 UTC 的 aware 对象</strong>；naive 对象一出解析函数就别进库，更不许进 <code>timestamp()</code>。</li>
+<li><strong>比较前统一 <code>astimezone(timezone.utc)</code></strong>；别对带偏移的字符串做 <code>&lt;</code>/<code>sort</code>，别用 <code>==</code> 当一致性断言（naive/aware 时它是静默 False，不是异常）。</li>
+<li><strong>要经过时间就用 UTC 算术或 <code>timedelta(hours=...)</code></strong>；<code>timedelta(days=1)</code> 落在夏令时换日的时区上是 23 小时。要展示给人看再转本地。</li>
+<li><strong>Windows 上部署清单里必须显式钉 <code>tzdata</code></strong>，启动时构造一次目标 <code>ZoneInfo(key)</code>；<code>fromtimestamp(0)</code> 给的是本地 08:00 不是 UTC 零点；1970-01-01 那 86,400 秒在 Windows 上用 naive <code>.timestamp()</code> 走不到（要测就拿 aware UTC）。</li>
+<li><strong>周编号用 <code>isocalendar()</code> / <code>%G-W%V</code></strong>；月末用 <code>monthrange</code> 或「下月一号减一天」；补零自己用 f-string，不指望 <code>%-d</code> / <code>%#d</code> 跨平台。</li>
+</ol>
+<p>门禁该怎么写：<code>time_probe.py selftest</code> 的 30/32 条断言就是照着「每条规矩都有一个已知会分叉的输入」立的——<code>2026-W01-1</code> 必须落到 2025-12-29、<code>2027-01-01</code> 的 <code>%G</code> 必须是 2026、naive/aware 的 <code>&lt;</code> 必须抛 TypeError、同一时刻两个偏移必须 <code>==</code> 且 hash 相等、<code>%-d</code> 在 win32 必须抛 ValueError。<strong>只断言「代码能跑完」的门禁，在这个题上一格都拦不住</strong>（所有坑里只有三处会抛异常，剩下全是不吭声的改值）。</p>
+<h2>九、自己复算</h2>
+<pre><code class="language-bash">python  tools/timecal/time_probe.py selftest   # 30/30（3.14.9）或 32/32（装了 tzdata 的 3.11.15），rc=0
+python  tools/timecal/time_probe.py all        # 六张表一起打出 JSON
+python  tools/timecal/time_probe.py parse      # fromisoformat / strptime 收与拒
+python  tools/timecal/time_probe.py epoch      # timestamp / 1970 盲区 / 本地偏移
+python  tools/timecal/time_probe.py compare    # naive vs aware / 偏移 / 字典序
+python  tools/timecal/time_probe.py zone       # tzdata / DST gap-fold
+python  tools/timecal/time_probe.py calendar   # 周编号 / 闰日 / 月末
+python  tools/timecal/time_probe.py strftime   # 平台方言
+</code></pre>
+<p>本次原始读数两份：<code>tools/timecal/measurements_2027-01-02_py314.json</code>（3.14.9，无 tzdata）与 <code>measurements_2027-01-02_py311.json</code>（3.11.15，tzdata 2025.3）。想在 UTC 环境下复核 1970 盲区：<code>TZ=UTC0 python tools/timecal/time_probe.py epoch</code>——边界会从「1970-01-02 08:00」平移到「1970-01-02 00:00」，暴露其真正条件是 epoch &lt; 86400。</p>
+<h2>十、边界声明（这些数不覆盖什么）</h2>
+<ul>
+<li><strong>只在 Windows 11 <code>10.0.28000</code>、本地时区 UTC+8、CPython 3.11.15 / 3.14.9 上测</strong>。Linux/macOS 的 naive <code>.timestamp()</code> 对 1970-01-01 是能用的（本工具 <code>selftest</code> 在 POSIX 上断言 <code>naive_1969_12_31 &lt; 0</code>），<strong>Windows 的 86,400 秒盲区是平台性质不是语言性质</strong>：换系统跑断言会走另一分支。3.12/3.13 没测（<code>utcnow</code> 的弃用在 3.12 起，3.11 无警告已验证）。</li>
+<li><strong>DST 只测了 <code>America/New_York</code> 的 2026 年两处换时点</strong>，用 venv 里那版 <code>tzdata 2025.3</code>；别的时区（<code>Australia/Lord_Howe</code> 的半小时 DST、<code>Pacific/Apia</code> 的整日跳）没测，规则不同。</li>
+<li><strong>没测 <code>dateutil.relativedelta</code>、<code>pendulum</code>、<code>pytz</code></strong>——「加一个月」正解里那几个库的行为没核；本文只覆盖标准库。</li>
+<li><strong>没有测 <code>time.monotonic()</code> 与墙钟的对比</strong>（时钟刻度、跳变、NTP 回拨是另一个题，见本站 <code>agent-clock-calibration-guide</code>）。本文全部是墙上时间。</li>
+<li><strong><code>strftime</code> 的平台方言只量了 Windows 的三个标志位</strong>，<code>%c/%x/%X</code> 的本地化格式、<code>LC_TIME</code> 的作用没测。</li>
+<li><strong><code>tzdata</code> 缺失时的 <code>DeprecationWarning</code> 计数</strong>只断言「版本≥3.12 时出现」——3.15 起 <code>strptime</code> 无年行为会变（可能改抛异常），到时本文第 2 节那条读数会失效，需要重跑。</li>
+<li><strong><code>fold</code> 在 gap 里的取值</strong>是「两个都能构造出对象」，不代表哪个值语义上正确——Python 的文档也没有规定；所以结论只能是「连偏移一起存」，不能是「fold 设 0 就对了」。</li>
+</ul>
+<p>一句话收口：<strong>日期时间的坑不在「算错」，在「不报错地换了值」——naive 换时区、周日期换年、纳秒换微秒、<code>%W</code> 换周、<code>timedelta(days=1)</code> 换小时数。能挡住它们的不是更小心的代码，是把偏移写进存储、把版本写进读数、把每一个「已知会分叉的输入」写进门禁。</strong></p>
+    <hr>
+    <p>📚 <strong>更多创作资源</strong>: <a href="https://afdian.com/a/felix007">https://afdian.com/a/felix007</a></p>
+</div>
+<div class="footer">
+    <p>© 2026 <a href="https://afdian.com/a/felix007">小帅在创作</a> · 自媒体创作与AI工具导航</p>
+</div>
+</body>
+</html>
